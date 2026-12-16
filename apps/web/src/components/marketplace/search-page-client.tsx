@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { ListingImage } from "@/components/marketplace/listing-image";
 import { usePathname, useRouter } from "next/navigation";
 import {
   useEffect,
@@ -127,7 +128,7 @@ function SearchResultCard({
     <article className="overflow-hidden rounded-[1.7rem] border border-[var(--line)] bg-[var(--surface)] shadow-[0_22px_54px_rgba(15,23,42,0.08)]">
       <div className="grid gap-0 md:grid-cols-[21rem_1fr]">
         <Link href={href} className="relative block min-h-[17rem] overflow-hidden">
-          <img
+          <ListingImage
             src={media.src}
             alt={media.alt}
             className="h-full w-full object-cover transition duration-500 hover:scale-[1.03]"
@@ -231,7 +232,7 @@ function SearchResultCardModern({
       <div className="grid lg:grid-cols-[22rem_1fr]">
         <div className="border-b border-[var(--line)] lg:border-b-0 lg:border-r">
           <Link href={href} className="relative block aspect-[1.2/1] overflow-hidden">
-            <img
+            <ListingImage
               src={media.src}
               alt={media.alt}
               className="h-full w-full object-cover transition duration-500 hover:scale-[1.02]"
@@ -263,7 +264,7 @@ function SearchResultCardModern({
                   key={`${listing.id}-thumb-${imageUrl}`}
                   className="relative aspect-[1.45/1] bg-[var(--surface)]"
                 >
-                  <img
+                  <ListingImage
                     src={imageUrl}
                     alt={`${listing.title} preview ${index + 1}`}
                     className="h-full w-full object-cover"

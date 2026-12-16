@@ -46,7 +46,9 @@ describe('AuditLogsInterceptor', () => {
     auditLogsService = {
       record: jest.fn().mockResolvedValue(undefined),
     };
-    interceptor = new AuditLogsInterceptor(auditLogsService as AuditLogsService);
+    interceptor = new AuditLogsInterceptor(
+      auditLogsService as AuditLogsService,
+    );
   });
 
   it('records successful mutating requests with redacted sensitive fields', async () => {

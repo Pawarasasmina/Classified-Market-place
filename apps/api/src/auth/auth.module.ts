@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
+import { SearchModule } from '../search/search.module';
 import { SellerProfilesModule } from '../seller-profiles/seller-profiles.module';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
@@ -13,6 +14,7 @@ import { MailModule } from '../mail/mail.module';
     ConfigModule,
     MailModule,
     PassportModule,
+    SearchModule,
     SellerProfilesModule,
     JwtModule.registerAsync({
       imports: [ConfigModule],

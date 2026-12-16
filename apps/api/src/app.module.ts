@@ -16,14 +16,21 @@ import { PaymentsModule } from './payments/payments.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { ReportsModule } from './reports/reports.module';
 import { RatingsModule } from './ratings/ratings.module';
+import { SearchModule } from './search/search.module';
 import { SellerProfilesModule } from './seller-profiles/seller-profiles.module';
 import { TransactionsModule } from './transactions/transactions.module';
 import { UsersModule } from './users/users.module';
 import { WalletsModule } from './wallets/wallets.module';
+import elasticsearchConfig from './config/elasticsearch.config';
+import { validateEnvironment } from './config/environment.validation';
 
 @Module({
   imports: [
-    ConfigModule.forRoot({ isGlobal: true }),
+    ConfigModule.forRoot({
+      isGlobal: true,
+      load: [elasticsearchConfig],
+      validate: validateEnvironment,
+    }),
     PrismaModule,
     AdvertisementsModule,
     AuditLogsModule,
@@ -40,6 +47,7 @@ import { WalletsModule } from './wallets/wallets.module';
     TransactionsModule,
     ReportsModule,
     RatingsModule,
+    SearchModule,
     SellerProfilesModule,
     WalletsModule,
   ],

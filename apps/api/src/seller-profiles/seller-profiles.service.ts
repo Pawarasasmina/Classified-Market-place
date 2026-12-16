@@ -2,11 +2,11 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
   OnModuleInit,
 } from '@nestjs/common';
 import {
-  ListingPaymentMode,
   ListingStatus,
   NotificationType,
   Prisma,
@@ -20,6 +20,7 @@ import {
 } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { UsersIndexer } from '../search/indexers/users.indexer';
 import {
   AssignSellerBadgeDto,
   CreateSellerDocumentRequestDto,
@@ -180,6 +181,10 @@ function slugify(value: string) {
     .slice(0, 100);
 }
 
+function readFormString(value: unknown) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
 function toJsonValue(value: unknown): Prisma.InputJsonValue | undefined {
   if (value === undefined) {
     return undefined;
@@ -199,10 +204,10 @@ function normalizeSellerFormDefinition(input: unknown) {
 
   const fields = rawFields
     .map((field, index) => {
-      const label = String(field.label ?? '').trim();
-      const rawKey = String(field.key ?? label).trim();
+      const label = readFormString(field.label);
+      const rawKey = readFormString(field.key) || label;
       const key = slugify(rawKey).replace(/-/g, '_');
-      const rawType = String(field.type ?? 'text').trim().toLowerCase();
+      const rawType = (readFormString(field.type) || 'text').toLowerCase();
       const type = ['text', 'textarea', 'select', 'toggle', 'file'].includes(
         rawType,
       )
@@ -223,11 +228,12 @@ function normalizeSellerFormDefinition(input: unknown) {
         key,
         type,
         required: field.required === true,
-        placeholder: String(field.placeholder ?? '').trim() || undefined,
-        helpText: String(field.helpText ?? '').trim() || undefined,
-        options: type === 'select' ? options ?? [] : undefined,
+        placeholder: readFormString(field.placeholder) || undefined,
+        helpText: readFormString(field.helpText) || undefined,
+        options: type === 'select' ? (options ?? []) : undefined,
         sortOrder:
-          typeof field.sortOrder === 'number' && Number.isFinite(field.sortOrder)
+          typeof field.sortOrder === 'number' &&
+          Number.isFinite(field.sortOrder)
             ? field.sortOrder
             : (index + 1) * 10,
       };
@@ -238,7 +244,9 @@ function normalizeSellerFormDefinition(input: unknown) {
   return { fields };
 }
 
-function getRequiredFieldKeys(definition: { fields?: Array<Record<string, unknown>> }) {
+function getRequiredFieldKeys(definition: {
+  fields?: Array<Record<string, unknown>>;
+}) {
   return (definition.fields ?? [])
     .filter((field) => field.required === true && typeof field.key === 'string')
     .map((field) => String(field.key));
@@ -346,10 +354,47 @@ type SellerProfileWithRelations = Prisma.SellerProfileGetPayload<{
 
 @Injectable()
 export class SellerProfilesService implements OnModuleInit {
+  private readonly logger = new Logger(SellerProfilesService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationsService,
+    private readonly usersIndexer?: UsersIndexer,
   ) {}
+
+  private async synchronizeUserSearchProjection(
+    profile: SellerProfileWithRelations,
+    action: string,
+  ) {
+    if (!this.usersIndexer) {
+      this.logger.warn(
+        `User Elasticsearch sync skipped for ${profile.userId}: indexer is unavailable`,
+      );
+      return;
+    }
+
+    try {
+      await this.usersIndexer.indexUser({
+        ...profile.user,
+        sellerProfile: profile,
+      });
+      this.logger.log(
+        `User ${profile.userId} indexed in Elasticsearch after ${action}`,
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to synchronize user ${profile.userId} with Elasticsearch after ${action}: ${this.getSafeElasticsearchErrorMessage(error)}`,
+      );
+    }
+  }
+
+  private getSafeElasticsearchErrorMessage(error: unknown) {
+    if (error instanceof Error) {
+      return error.message.replace(/\/\/([^/@\s]+)@/g, '//[redacted]@');
+    }
+
+    return 'Unknown Elasticsearch error';
+  }
 
   async onModuleInit() {
     await this.ensureDefaults();
@@ -361,7 +406,9 @@ export class SellerProfilesService implements OnModuleInit {
       where: { key: sellerFormSettingKey },
     });
 
-    return normalizeSellerFormDefinition(setting?.value ?? defaultSellerFormDefinition);
+    return normalizeSellerFormDefinition(
+      setting?.value ?? defaultSellerFormDefinition,
+    );
   }
 
   async updateSellerFormDefinition(schemaDefinition: Record<string, unknown>) {
@@ -375,8 +422,15 @@ export class SellerProfilesService implements OnModuleInit {
     return normalized;
   }
 
-  async registerSellerProfile(userId: string, role: string, input?: UpdateSellerProfileDto) {
-    return this.ensureSellerProfile(userId, role, input);
+  async registerSellerProfile(
+    userId: string,
+    role: string,
+    input?: UpdateSellerProfileDto,
+  ) {
+    const profile = await this.ensureSellerProfile(userId, role, input);
+    await this.synchronizeUserSearchProjection(profile, 'seller registration');
+
+    return profile;
   }
 
   async getMySellerProfile(userId: string) {
@@ -405,7 +459,8 @@ export class SellerProfilesService implements OnModuleInit {
       where: { userId },
       include: sellerProfileInclude,
     });
-    const user = profile?.user ??
+    const user =
+      profile?.user ??
       (await this.prisma.user.findUnique({
         where: { id: userId },
         select: {
@@ -442,16 +497,30 @@ export class SellerProfilesService implements OnModuleInit {
       profileStatus: profile?.status ?? null,
       verifiedSellerStatus: profile?.verifiedSellerStatus ?? null,
       badges: (profile?.badgeAssignments ?? [])
-        .filter((assignment) => assignment.badgeType.isActive && !assignment.badgeType.isHidden)
+        .filter(
+          (assignment) =>
+            assignment.badgeType.isActive && !assignment.badgeType.isHidden,
+        )
         .map((assignment) => this.mapBadgeAssignment(assignment)),
       stats,
-      formAnswers: profile?.status === SellerProfileStatus.APPROVED ? profile.formAnswers : null,
-      reviewNotes: profile?.status === SellerProfileStatus.APPROVED ? profile.reviewNotes : null,
+      formAnswers:
+        profile?.status === SellerProfileStatus.APPROVED
+          ? profile.formAnswers
+          : null,
+      reviewNotes:
+        profile?.status === SellerProfileStatus.APPROVED
+          ? profile.reviewNotes
+          : null,
     };
   }
 
   async switchToSeller(userId: string, role: string) {
     const profile = await this.ensureSellerProfile(userId, role);
+    await this.synchronizeUserSearchProjection(
+      profile,
+      'seller profile switch',
+    );
+
     return this.mapSellerProfile(profile);
   }
 
@@ -486,6 +555,11 @@ export class SellerProfilesService implements OnModuleInit {
       include: sellerProfileInclude,
     });
 
+    await this.synchronizeUserSearchProjection(
+      profile,
+      'seller profile update',
+    );
+
     return this.mapSellerProfile(profile);
   }
 
@@ -519,17 +593,21 @@ export class SellerProfilesService implements OnModuleInit {
       include: sellerProfileInclude,
     });
 
+    await this.synchronizeUserSearchProjection(
+      updated,
+      'seller profile submission',
+    );
+
     return this.mapSellerProfile(updated);
   }
 
   async submitSellerDocument(userId: string, dto: SellerDocumentSubmissionDto) {
     const profile = await this.requireSellerProfileByUserId(userId);
-    const request =
-      dto.requestId
-        ? await this.prisma.sellerDocumentRequest.findUnique({
-            where: { id: dto.requestId },
-          })
-        : null;
+    const request = dto.requestId
+      ? await this.prisma.sellerDocumentRequest.findUnique({
+          where: { id: dto.requestId },
+        })
+      : null;
 
     if (dto.requestId && (!request || request.sellerProfileId !== profile.id)) {
       throw new NotFoundException('Document request not found');
@@ -582,6 +660,11 @@ export class SellerProfilesService implements OnModuleInit {
       include: sellerProfileInclude,
     });
 
+    await this.synchronizeUserSearchProjection(
+      updated,
+      'verified seller request',
+    );
+
     return this.mapSellerProfile(updated);
   }
 
@@ -610,15 +693,18 @@ export class SellerProfilesService implements OnModuleInit {
     return {
       stats: {
         totalSellers: profileRows.length,
-        pendingApprovals: profileRows.filter((item) => item.status === 'PENDING')
-          .length,
+        pendingApprovals: profileRows.filter(
+          (item) => item.status === 'PENDING',
+        ).length,
         verifiedRequests: profileRows.filter(
           (item) => item.verifiedSellerStatus === 'REQUESTED',
         ).length,
-        approvedSellers: profileRows.filter((item) => item.status === 'APPROVED')
-          .length,
-        suspendedSellers: profileRows.filter((item) => item.status === 'SUSPENDED')
-          .length,
+        approvedSellers: profileRows.filter(
+          (item) => item.status === 'APPROVED',
+        ).length,
+        suspendedSellers: profileRows.filter(
+          (item) => item.status === 'SUSPENDED',
+        ).length,
         badgeTypes: badgeTypes.length,
         activeBadgeTypes: badgeTypes.filter((badge) => badge.isActive).length,
         formFieldCount: formDefinition.fields.length,
@@ -665,7 +751,9 @@ export class SellerProfilesService implements OnModuleInit {
       take: query.take ?? 100,
     });
 
-    return Promise.all(profiles.map((profile) => this.mapSellerProfile(profile)));
+    return Promise.all(
+      profiles.map((profile) => this.mapSellerProfile(profile)),
+    );
   }
 
   async getSellerProfileForAdmin(id: string) {
@@ -708,7 +796,8 @@ export class SellerProfilesService implements OnModuleInit {
         );
       }
 
-      const unresolvedRequiredDocs = this.getUnresolvedRequiredDocumentLabels(profile);
+      const unresolvedRequiredDocs =
+        this.getUnresolvedRequiredDocumentLabels(profile);
 
       if (unresolvedRequiredDocs.length) {
         throw new BadRequestException(
@@ -718,7 +807,9 @@ export class SellerProfilesService implements OnModuleInit {
     }
 
     const nextTierId =
-      dto.privilegeTierId ?? profile.privilegeTierId ?? (await this.getDefaultTierId());
+      dto.privilegeTierId ??
+      profile.privilegeTierId ??
+      (await this.getDefaultTierId());
     const updated = await this.prisma.sellerProfile.update({
       where: { id },
       data: {
@@ -739,6 +830,10 @@ export class SellerProfilesService implements OnModuleInit {
     });
 
     await this.syncLegacySellerPriorityTier(updated.userId);
+    await this.synchronizeUserSearchProjection(
+      updated,
+      'seller profile review',
+    );
     await this.notifications.notifySellerAccountDecision({
       userId: updated.userId,
       actorId,
@@ -837,6 +932,10 @@ export class SellerProfilesService implements OnModuleInit {
     });
 
     await this.syncLegacySellerPriorityTier(updated.userId);
+    await this.synchronizeUserSearchProjection(
+      updated,
+      'verified seller review',
+    );
 
     if (dto.status === 'VERIFIED') {
       const verifiedBadge = await this.prisma.sellerBadgeType.findUnique({
@@ -919,7 +1018,10 @@ export class SellerProfilesService implements OnModuleInit {
     });
   }
 
-  async upgradeMySellerPrivilege(userId: string, sellerPrivilegeTierId: string) {
+  async upgradeMySellerPrivilege(
+    userId: string,
+    sellerPrivilegeTierId: string,
+  ) {
     await this.ensureDefaults();
     const profile = await this.requireSellerProfileByUserId(userId);
 
@@ -984,7 +1086,9 @@ export class SellerProfilesService implements OnModuleInit {
           );
         }
 
-        const nextBalance = new Prisma.Decimal(wallet.balance).minus(upgradeFee);
+        const nextBalance = new Prisma.Decimal(wallet.balance).minus(
+          upgradeFee,
+        );
         const paidAt = new Date();
         const transaction = await tx.transaction.create({
           data: {
@@ -1047,6 +1151,10 @@ export class SellerProfilesService implements OnModuleInit {
     });
 
     await this.syncLegacySellerPriorityTier(upgradedProfile.userId);
+    await this.synchronizeUserSearchProjection(
+      upgradedProfile,
+      'seller tier upgrade',
+    );
 
     try {
       await this.notifications.createNotification({
@@ -1122,7 +1230,9 @@ export class SellerProfilesService implements OnModuleInit {
         activeListingLimit: dto.activeListingLimit ?? null,
         pendingListingLimit: dto.pendingListingLimit ?? null,
         paidListingFee:
-          dto.paidListingFee == null ? null : new Prisma.Decimal(dto.paidListingFee),
+          dto.paidListingFee == null
+            ? null
+            : new Prisma.Decimal(dto.paidListingFee),
       },
       create: {
         sellerPrivilegeTierId,
@@ -1131,7 +1241,9 @@ export class SellerProfilesService implements OnModuleInit {
         activeListingLimit: dto.activeListingLimit ?? null,
         pendingListingLimit: dto.pendingListingLimit ?? null,
         paidListingFee:
-          dto.paidListingFee == null ? null : new Prisma.Decimal(dto.paidListingFee),
+          dto.paidListingFee == null
+            ? null
+            : new Prisma.Decimal(dto.paidListingFee),
       },
       include: {
         category: true,
@@ -1372,11 +1484,15 @@ export class SellerProfilesService implements OnModuleInit {
       }));
 
     if (!fallbackTier) {
-      throw new BadRequestException('Seller privilege tiers are not configured');
+      throw new BadRequestException(
+        'Seller privilege tiers are not configured',
+      );
     }
 
     const exactQuota = categoryId
-      ? fallbackTier.categoryQuotas.find((quota) => quota.categoryId === categoryId)
+      ? fallbackTier.categoryQuotas.find(
+          (quota) => quota.categoryId === categoryId,
+        )
       : undefined;
     let inheritedQuota = exactQuota;
 
@@ -1400,7 +1516,8 @@ export class SellerProfilesService implements OnModuleInit {
       tierCode: fallbackTier.code,
       tierName: fallbackTier.name,
       monthlyFreeListingLimit:
-        appliedQuota?.monthlyFreeListingLimit ?? fallbackTier.monthlyFreeListingLimit,
+        appliedQuota?.monthlyFreeListingLimit ??
+        fallbackTier.monthlyFreeListingLimit,
       activeListingLimit:
         appliedQuota?.activeListingLimit ?? fallbackTier.activeListingLimit,
       pendingListingLimit:
@@ -1448,7 +1565,9 @@ export class SellerProfilesService implements OnModuleInit {
     input?: UpdateSellerProfileDto,
   ) {
     if (isAdminRole(role)) {
-      throw new ForbiddenException('Admin accounts cannot create seller profiles');
+      throw new ForbiddenException(
+        'Admin accounts cannot create seller profiles',
+      );
     }
 
     const existing = await this.prisma.sellerProfile.findUnique({
@@ -1529,16 +1648,20 @@ export class SellerProfilesService implements OnModuleInit {
     );
 
     const fieldMap = new Map(
-      (formDefinition.fields ?? []).map((field) => [
-        String(field.key ?? ''),
-        String(field.label ?? field.key ?? ''),
-      ]),
+      (formDefinition.fields ?? []).map((field) => {
+        const key = typeof field.key === 'string' ? field.key : '';
+        const label = typeof field.label === 'string' ? field.label : key;
+
+        return [key, label] as const;
+      }),
     );
 
     return missingKeys.map((key) => fieldMap.get(key) ?? key);
   }
 
-  private getUnresolvedRequiredDocumentLabels(profile: SellerProfileWithRelations) {
+  private getUnresolvedRequiredDocumentLabels(
+    profile: SellerProfileWithRelations,
+  ) {
     return profile.documentRequests
       .filter((request) => request.isRequired)
       .filter((request) => {
@@ -1582,9 +1705,12 @@ export class SellerProfilesService implements OnModuleInit {
         this.mapBadgeAssignment(assignment),
       ),
       stats,
-      unresolvedRequiredDocuments: this.getUnresolvedRequiredDocumentLabels(profile),
+      unresolvedRequiredDocuments:
+        this.getUnresolvedRequiredDocumentLabels(profile),
       missingRequiredFields: this.getMissingRequiredFields(
-        normalizeSellerFormDefinition(profile.formDefinition ?? defaultSellerFormDefinition),
+        normalizeSellerFormDefinition(
+          profile.formDefinition ?? defaultSellerFormDefinition,
+        ),
         this.asRecord(profile.formAnswers),
       ),
     };

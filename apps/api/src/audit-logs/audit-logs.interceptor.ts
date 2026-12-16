@@ -293,7 +293,11 @@ function sanitizeForAudit(value: unknown, key?: string, depth = 0): unknown {
     return summarizeContent(value);
   }
 
-  if (value === null || typeof value === 'number' || typeof value === 'boolean') {
+  if (
+    value === null ||
+    typeof value === 'number' ||
+    typeof value === 'boolean'
+  ) {
     return value;
   }
 
@@ -353,7 +357,9 @@ function summarizeResponse(value: unknown) {
       count: value.length,
       ids: value
         .slice(0, 10)
-        .flatMap((item) => (isRecord(item) && typeof item.id === 'string' ? [item.id] : [])),
+        .flatMap((item) =>
+          isRecord(item) && typeof item.id === 'string' ? [item.id] : [],
+        ),
     };
   }
 

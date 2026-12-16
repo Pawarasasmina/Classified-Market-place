@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ListingImage } from "@/components/marketplace/listing-image";
 import { redirect } from "next/navigation";
 import { AdvertisementBannerRotator } from "@/components/marketplace/advertisement-banner-rotator";
 import { CategoryIcon } from "@/components/marketplace/category-icon";
@@ -146,7 +147,7 @@ function HomeListingTile({
         href={previewHref(`/listings/${listing.id}`, customerPreview)}
         className="home-listing-media"
       >
-        <img src={media.src} alt={media.alt} />
+        <ListingImage src={media.src} alt={media.alt} />
         <span
           aria-hidden="true"
           className="home-listing-media-shade"

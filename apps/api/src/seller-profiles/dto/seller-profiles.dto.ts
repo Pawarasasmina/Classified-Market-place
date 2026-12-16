@@ -15,7 +15,13 @@ import {
   MinLength,
 } from 'class-validator';
 
-const sellerFieldTypes = ['text', 'textarea', 'select', 'toggle', 'file'] as const;
+const sellerFieldTypes = [
+  'text',
+  'textarea',
+  'select',
+  'toggle',
+  'file',
+] as const;
 
 export class UpdateSellerProfileDto {
   @IsOptional()

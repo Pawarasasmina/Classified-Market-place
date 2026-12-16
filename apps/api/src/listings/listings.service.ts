@@ -24,6 +24,7 @@ import { MediaService } from '../media/media.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PaymentsService } from '../payments/payments.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { ListingsIndexer } from '../search/indexers/listings.indexer';
 import { SellerProfilesService } from '../seller-profiles/seller-profiles.service';
 import { CompleteListingPaymentDto } from './dto/complete-listing-payment.dto';
 import {
@@ -172,10 +173,6 @@ const listingListInclude = {
     orderBy: [{ startsAt: 'desc' as const }],
   },
 };
-
-type ListingListWithIncludes = Prisma.ListingGetPayload<{
-  include: typeof listingListInclude;
-}>;
 
 const rankedListingInclude = {
   ...listingListInclude,
@@ -470,7 +467,10 @@ function normalizeCategorySchemaFields(
   });
 }
 
-function hasMeaningfulAttributeValue(value: unknown, type: CategorySchemaField['type']) {
+function hasMeaningfulAttributeValue(
+  value: unknown,
+  type: CategorySchemaField['type'],
+) {
   if (type === 'toggle') {
     return typeof value === 'boolean';
   }
@@ -560,7 +560,8 @@ function listingMatchesAttributeFilters(
 
   return entries.every(([key, filterValue]) => {
     const attributeValue = normalizeAttributeComparisonValue(attributes[key]);
-    const comparableFilterValue = normalizeAttributeComparisonValue(filterValue);
+    const comparableFilterValue =
+      normalizeAttributeComparisonValue(filterValue);
 
     if (attributeValue === undefined || comparableFilterValue === undefined) {
       return false;
@@ -786,20 +787,114 @@ export class ListingsService implements OnModuleInit {
     private readonly notifications?: NotificationsService,
     private readonly paymentsService?: PaymentsService,
     private readonly sellerProfilesService?: SellerProfilesService,
+    private readonly listingsIndexer?: ListingsIndexer,
   ) {}
 
+  private async synchronizeListingSearchProjection(
+    listing: { id: string; status: ListingStatus },
+    action: string,
+    previousStatus?: ListingStatus,
+  ) {
+    if (!this.listingsIndexer) {
+      this.logger.warn(
+        `Listing Elasticsearch sync skipped for ${listing.id}: indexer is unavailable`,
+      );
+      return;
+    }
+
+    try {
+      if (listing.status === ListingStatus.ACTIVE) {
+        await this.listingsIndexer.indexListing(listing);
+        this.logger.log(
+          `Listing ${listing.id} indexed in Elasticsearch after ${action}`,
+        );
+        return;
+      }
+
+      if (previousStatus === ListingStatus.ACTIVE) {
+        await this.listingsIndexer.deleteListing(listing.id);
+        this.logger.log(
+          `Listing ${listing.id} removed from Elasticsearch after ${action}`,
+        );
+        return;
+      }
+
+      this.logger.log(
+        `Listing ${listing.id} Elasticsearch indexing skipped after ${action}: status is ${listing.status}`,
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to synchronize listing ${listing.id} with Elasticsearch after ${action}: ${this.getSafeElasticsearchErrorMessage(error)}`,
+      );
+    }
+  }
+
+  private async deleteListingSearchProjection(
+    listingId: string,
+    action: string,
+  ) {
+    if (!this.listingsIndexer) {
+      this.logger.warn(
+        `Listing Elasticsearch delete skipped for ${listingId}: indexer is unavailable`,
+      );
+      return;
+    }
+
+    try {
+      await this.listingsIndexer.deleteListing(listingId);
+      this.logger.log(
+        `Listing ${listingId} deleted from Elasticsearch after ${action}`,
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to delete listing ${listingId} from Elasticsearch after ${action}: ${this.getSafeElasticsearchErrorMessage(error)}`,
+      );
+    }
+  }
+
+  private getSafeElasticsearchErrorMessage(error: unknown) {
+    if (error instanceof Error) {
+      return error.message.replace(/\/\/([^/@\s]+)@/g, '//[redacted]@');
+    }
+
+    return 'Unknown Elasticsearch error';
+  }
+
   private async expireDueListings() {
+    const now = new Date();
+    const dueListings = await this.prisma.listing.findMany({
+      where: {
+        status: ListingStatus.ACTIVE,
+        expiresAt: {
+          lt: now,
+        },
+      },
+      select: {
+        id: true,
+      },
+    });
+
+    if (!dueListings.length) {
+      return;
+    }
+
     await this.prisma.listing.updateMany({
       where: {
         status: ListingStatus.ACTIVE,
         expiresAt: {
-          lt: new Date(),
+          lt: now,
         },
       },
       data: {
         status: ListingStatus.EXPIRED,
       },
     });
+
+    await Promise.all(
+      dueListings.map((listing) =>
+        this.deleteListingSearchProjection(listing.id, 'expiration'),
+      ),
+    );
   }
 
   private getLifecycleDataForStatus(
@@ -908,7 +1003,9 @@ export class ListingsService implements OnModuleInit {
     category: ListingCategory,
     attributes: Record<string, unknown> | undefined,
   ) {
-    const schemaFields = normalizeCategorySchemaFields(category.schemaDefinition);
+    const schemaFields = normalizeCategorySchemaFields(
+      category.schemaDefinition,
+    );
 
     if (!schemaFields.length) {
       return;
@@ -920,10 +1017,7 @@ export class ListingsService implements OnModuleInit {
     for (const field of schemaFields) {
       const value = safeAttributes[field.key];
 
-      if (
-        field.required &&
-        !hasMeaningfulAttributeValue(value, field.type)
-      ) {
+      if (field.required && !hasMeaningfulAttributeValue(value, field.type)) {
         errors.push(`${field.label} is required`);
         continue;
       }
@@ -1351,6 +1445,9 @@ export class ListingsService implements OnModuleInit {
       : null;
 
     if (keyedListing && keyedListing.status !== ListingStatus.DRAFT) {
+      this.logger.log(
+        `Listing ${keyedListing.id} Elasticsearch indexing skipped after create: idempotent listing already exists`,
+      );
       return this.attachSellerRatingSummary(
         withoutListHeavyAttributes(keyedListing),
       );
@@ -1388,6 +1485,11 @@ export class ListingsService implements OnModuleInit {
       });
 
       await this.attachPreparedImagesToListing(updatedDraft.id, images);
+      await this.synchronizeListingSearchProjection(
+        updatedDraft,
+        'create from matching draft',
+        matchingDraft.status,
+      );
 
       return this.attachSellerRatingSummary(updatedDraft);
     }
@@ -1405,6 +1507,7 @@ export class ListingsService implements OnModuleInit {
           });
 
     await this.attachPreparedImagesToListing(listing.id, images);
+    await this.synchronizeListingSearchProjection(listing, 'create');
 
     return this.attachSellerRatingSummary(listing);
   }
@@ -1552,7 +1655,7 @@ export class ListingsService implements OnModuleInit {
         };
 
         if (existing) {
-          await this.prisma.listing.update({
+          const updatedListing = await this.prisma.listing.update({
             where: { id: existing.id },
             data: {
               ...listingData,
@@ -1566,12 +1669,18 @@ export class ListingsService implements OnModuleInit {
                 })),
               },
             },
+            include: listingInclude,
           });
           summary.updated += 1;
+          await this.synchronizeListingSearchProjection(
+            updatedListing,
+            'bulk import update',
+            existing.status,
+          );
           continue;
         }
 
-        await this.prisma.listing.create({
+        const createdListing = await this.prisma.listing.create({
           data: {
             ...listingData,
             images: images.length
@@ -1585,8 +1694,13 @@ export class ListingsService implements OnModuleInit {
                 }
               : undefined,
           },
+          include: listingInclude,
         });
         summary.created += 1;
+        await this.synchronizeListingSearchProjection(
+          createdListing,
+          'bulk import create',
+        );
       } catch (error) {
         summary.failed += 1;
         summary.errors.push(
@@ -1601,7 +1715,23 @@ export class ListingsService implements OnModuleInit {
   }
 
   async deleteAll(_user: { id: string }) {
+    void _user;
+
+    const listings = await this.prisma.listing.findMany({
+      select: {
+        id: true,
+        status: true,
+      },
+    });
     const result = await this.prisma.listing.deleteMany({});
+
+    await Promise.all(
+      listings
+        .filter((listing) => listing.status === ListingStatus.ACTIVE)
+        .map((listing) =>
+          this.deleteListingSearchProjection(listing.id, 'delete all'),
+        ),
+    );
 
     return {
       deleted: result.count,
@@ -1853,8 +1983,7 @@ export class ListingsService implements OnModuleInit {
       categoryId: category.id,
       images: {
         deleteMany: {},
-        create:
-          images?.map((image) => this.toListingImageCreate(image)) ?? [],
+        create: images?.map((image) => this.toListingImageCreate(image)) ?? [],
       },
     };
     const updatedDraft =
@@ -1881,6 +2010,11 @@ export class ListingsService implements OnModuleInit {
           });
 
     await this.attachPreparedImagesToListing(updatedDraft.id, images);
+    await this.synchronizeListingSearchProjection(
+      updatedDraft,
+      'publish draft',
+      listing.status,
+    );
 
     return this.attachSellerRatingSummary(updatedDraft);
   }
@@ -1890,7 +2024,9 @@ export class ListingsService implements OnModuleInit {
     const categorySlugs = query.categorySlug
       ? await this.getCategorySlugScope(query.categorySlug)
       : undefined;
-    const attributeFilters = parseAttributeFilterPayload(query.attributeFilters);
+    const attributeFilters = parseAttributeFilterPayload(
+      query.attributeFilters,
+    );
     const hasAttributeFilters = Object.keys(attributeFilters).length > 0;
     const now = new Date();
     const take = query.take ?? 25;
@@ -1988,7 +2124,7 @@ export class ListingsService implements OnModuleInit {
               placements,
               now,
             ),
-        })),
+          })),
       );
     }
 
@@ -2208,10 +2344,7 @@ export class ListingsService implements OnModuleInit {
       include: listingInclude,
     });
 
-    if (
-      !listing ||
-      listing.status !== ListingStatus.ACTIVE
-    ) {
+    if (!listing || listing.status !== ListingStatus.ACTIVE) {
       throw new NotFoundException('Listing not found');
     }
 
@@ -2371,10 +2504,7 @@ export class ListingsService implements OnModuleInit {
         location: updateListingDto.location,
         status: nextStatus,
         ...(nextStatus
-          ? this.getLifecycleDataForStatus(
-              nextStatus,
-              lifecycleTargetCategory,
-            )
+          ? this.getLifecycleDataForStatus(nextStatus, lifecycleTargetCategory)
           : {}),
         attributes: toJsonValue(mergedAttributes),
         categoryId,
@@ -2390,6 +2520,11 @@ export class ListingsService implements OnModuleInit {
     });
 
     await this.attachPreparedImagesToListing(updatedListing.id, images);
+    await this.synchronizeListingSearchProjection(
+      updatedListing,
+      'update',
+      listing.status,
+    );
 
     return this.attachSellerRatingSummary(updatedListing);
   }
@@ -2574,6 +2709,12 @@ export class ListingsService implements OnModuleInit {
       include: listingInclude,
     });
 
+    await this.synchronizeListingSearchProjection(
+      deletedListing,
+      'remove',
+      listing.status,
+    );
+
     return this.attachSellerRatingSummary(deletedListing);
   }
 
@@ -2602,7 +2743,7 @@ export class ListingsService implements OnModuleInit {
           rejectedAt:
             dto.status === ListingStatus.REJECTED ? new Date() : undefined,
           rejectionReason:
-            dto.status === ListingStatus.REJECTED ? dto.reason ?? null : null,
+            dto.status === ListingStatus.REJECTED ? (dto.reason ?? null) : null,
         },
         include: listingInclude,
       });
@@ -2633,6 +2774,12 @@ export class ListingsService implements OnModuleInit {
         );
       }
     }
+
+    await this.synchronizeListingSearchProjection(
+      updatedListing,
+      'moderation',
+      listing.status,
+    );
 
     return this.attachSellerRatingSummary(updatedListing);
   }
@@ -2672,6 +2819,11 @@ export class ListingsService implements OnModuleInit {
       },
       include: listingInclude,
     });
+
+    await this.synchronizeListingSearchProjection(
+      updatedListing,
+      'priority override update',
+    );
 
     return this.attachSellerRatingSummary(updatedListing);
   }
@@ -3047,10 +3199,11 @@ export class ListingsService implements OnModuleInit {
     categoryId?: string,
   ): Promise<ListingQuotaPolicy> {
     if (sellerId && this.sellerProfilesService) {
-      const sellerPolicy = await this.sellerProfilesService.getSellerListingPolicy(
-        sellerId,
-        categoryId,
-      );
+      const sellerPolicy =
+        await this.sellerProfilesService.getSellerListingPolicy(
+          sellerId,
+          categoryId,
+        );
 
       return {
         freeListingAllowance: sellerPolicy.monthlyFreeListingLimit,

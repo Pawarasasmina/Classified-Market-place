@@ -4,6 +4,7 @@ import {
   HttpStatus,
   Injectable,
   InternalServerErrorException,
+  Logger,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -13,6 +14,7 @@ import { createHash, randomBytes, randomInt } from 'crypto';
 import type { Prisma } from '@prisma/client';
 import { MailService } from '../mail/mail.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { UsersIndexer } from '../search/indexers/users.indexer';
 import { SellerProfilesService } from '../seller-profiles/seller-profiles.service';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { GoogleLoginDto } from './dto/google-login.dto';
@@ -93,6 +95,8 @@ const emailVerificationExpiryHours = 24;
 
 function sanitizeUser<T extends { passwordHash?: string | null }>(user: T) {
   const { passwordHash: _passwordHash, ...safeUser } = user;
+  void _passwordHash;
+
   return safeUser;
 }
 
@@ -112,6 +116,7 @@ function deriveDeviceName(userAgent: string | undefined) {
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
   private readonly otpExpiryMinutes = 10;
   private readonly maxOtpAttempts = 5;
 
@@ -121,7 +126,47 @@ export class AuthService {
     private readonly configService: ConfigService,
     private readonly mailService: MailService,
     private readonly sellerProfilesService: SellerProfilesService,
+    private readonly usersIndexer?: UsersIndexer,
   ) {}
+
+  private async synchronizeUserSearchProjection(user: unknown, action: string) {
+    const userId = this.readUserId(user);
+
+    if (!this.usersIndexer) {
+      this.logger.warn(
+        `User Elasticsearch sync skipped${userId ? ` for ${userId}` : ''}: indexer is unavailable`,
+      );
+      return;
+    }
+
+    try {
+      await this.usersIndexer.indexUser(user);
+      this.logger.log(
+        `User ${userId ?? 'unknown'} indexed in Elasticsearch after ${action}`,
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to synchronize user ${userId ?? 'unknown'} with Elasticsearch after ${action}: ${this.getSafeElasticsearchErrorMessage(error)}`,
+      );
+    }
+  }
+
+  private readUserId(user: unknown) {
+    return user &&
+      typeof user === 'object' &&
+      'id' in user &&
+      typeof user.id === 'string'
+      ? user.id
+      : undefined;
+  }
+
+  private getSafeElasticsearchErrorMessage(error: unknown) {
+    if (error instanceof Error) {
+      return error.message.replace(/\/\/([^/@\s]+)@/g, '//[redacted]@');
+    }
+
+    return 'Unknown Elasticsearch error';
+  }
 
   private async signAccessToken(user: AuthUser) {
     return this.jwtService.signAsync(
@@ -572,11 +617,17 @@ export class AuthService {
     });
 
     if (registerDto.accountType === 'SELLER') {
-      await this.sellerProfilesService.registerSellerProfile(user.id, user.role, {
-        formAnswers: registerDto.sellerFormAnswers,
-        requestMetadata: registerDto.sellerRequestMetadata,
-      });
+      await this.sellerProfilesService.registerSellerProfile(
+        user.id,
+        user.role,
+        {
+          formAnswers: registerDto.sellerFormAnswers,
+          requestMetadata: registerDto.sellerRequestMetadata,
+        },
+      );
     }
+
+    await this.synchronizeUserSearchProjection(user, 'registration');
 
     const emailVerificationPreviewUrl = await this.createEmailVerificationLink(
       user.id,
@@ -689,7 +740,7 @@ export class AuthService {
       );
     }
 
-    await this.prisma.user.update({
+    const loggedInUser = await this.prisma.user.update({
       where: { id: user.id },
       data: {
         failedLoginAttempts: 0,
@@ -697,6 +748,7 @@ export class AuthService {
         lockedUntil: null,
       },
     });
+    await this.synchronizeUserSearchProjection(loggedInUser, 'login');
     const tokens = await this.issueTokens(user, context, {
       rememberMe: loginDto.rememberMe,
     });
@@ -780,6 +832,7 @@ export class AuthService {
               role: 'USER',
             },
           });
+    await this.synchronizeUserSearchProjection(user, 'google login');
     const tokens = await this.issueTokens(user, context);
     await this.auditAuthEvent(
       existingByGoogleId || existingByEmail
@@ -840,7 +893,7 @@ export class AuthService {
       rememberMe: storedToken.rememberMe,
     });
 
-    await this.prisma.user.update({
+    const refreshedUser = await this.prisma.user.update({
       where: { id: storedToken.userId },
       data: {
         failedLoginAttempts: 0,
@@ -848,6 +901,7 @@ export class AuthService {
         lockedUntil: null,
       },
     });
+    await this.synchronizeUserSearchProjection(refreshedUser, 'token refresh');
 
     return {
       ...tokens,
@@ -990,9 +1044,19 @@ export class AuthService {
       };
     }
 
-    this.rateLimitAuthAction('resend-email-verification', user.email, context, 5);
+    this.rateLimitAuthAction(
+      'resend-email-verification',
+      user.email,
+      context,
+      5,
+    );
 
-    return this.sendVerificationForUser(user.id, user.email, context, 'email_verification_resent');
+    return this.sendVerificationForUser(
+      user.id,
+      user.email,
+      context,
+      'email_verification_resent',
+    );
   }
 
   async resendEmailVerificationForEmail(
@@ -1040,9 +1104,8 @@ export class AuthService {
     context: TokenContext,
     auditEvent: string,
   ) {
-    const emailVerificationPreviewUrl = await this.createEmailVerificationLink(
-      userId,
-    );
+    const emailVerificationPreviewUrl =
+      await this.createEmailVerificationLink(userId);
     const emailSent = await this.sendEmailVerificationEmail(
       email,
       emailVerificationPreviewUrl,
@@ -1101,6 +1164,10 @@ export class AuthService {
       }),
     ]);
     const tokens = await this.issueTokens(verifiedUser, context);
+    await this.synchronizeUserSearchProjection(
+      verifiedUser,
+      'email verification',
+    );
     await this.auditAuthEvent('email_verified', context, {
       userId: token.userId,
       email: token.user.email,
@@ -1174,11 +1241,7 @@ export class AuthService {
     userId: string,
     requestPhoneOtpDto: RequestPhoneOtpDto,
   ) {
-    this.rateLimit(
-      `request-phone-otp:user:${userId}`,
-      5,
-      15 * 60 * 1000,
-    );
+    this.rateLimit(`request-phone-otp:user:${userId}`, 5, 15 * 60 * 1000);
     this.rateLimit(
       `request-phone-otp:phone:${requestPhoneOtpDto.phone}`,
       5,
@@ -1206,7 +1269,7 @@ export class AuthService {
       },
     });
 
-    await this.prisma.user.update({
+    const user = await this.prisma.user.update({
       where: { id: userId },
       data: {
         phone: requestPhoneOtpDto.phone,
@@ -1215,6 +1278,10 @@ export class AuthService {
         phoneVerificationRequestedAt: new Date(),
       },
     });
+    await this.synchronizeUserSearchProjection(
+      user,
+      'phone verification request',
+    );
 
     const delivery = await this.deliverOtpCode(
       requestPhoneOtpDto.phone,
@@ -1232,11 +1299,7 @@ export class AuthService {
   }
 
   async verifyPhone(userId: string, verifyPhoneDto: VerifyPhoneDto) {
-    this.rateLimit(
-      `verify-phone:user:${userId}`,
-      10,
-      15 * 60 * 1000,
-    );
+    this.rateLimit(`verify-phone:user:${userId}`, 10, 15 * 60 * 1000);
     const challenge = await this.prisma.phoneOtpChallenge.findFirst({
       where: {
         userId,
@@ -1298,6 +1361,7 @@ export class AuthService {
         },
       }),
     ]);
+    await this.synchronizeUserSearchProjection(user, 'phone verification');
 
     return {
       message: 'Phone number verified successfully',

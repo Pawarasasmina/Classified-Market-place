@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ListingImage } from "@/components/marketplace/listing-image";
 import { notFound } from "next/navigation";
 import {
   createListingReportAction,
@@ -254,7 +255,7 @@ export default async function ListingDetailPage(props: ListingDetailPageProps) {
 
       <section className="listing-detail-gallery-hero" aria-label="Listing photos">
         <div className="listing-detail-gallery-primary">
-          <img
+          <ListingImage
             src={gallery[0] ?? media.src}
             alt={media.alt}
             className="h-full w-full object-cover"
@@ -272,7 +273,7 @@ export default async function ListingDetailPage(props: ListingDetailPageProps) {
           {[gallery[1] ?? gallery[0] ?? media.src, gallery[2] ?? gallery[0] ?? media.src].map(
             (src, index) => (
               <div key={`${src}-${index}`} className="listing-detail-gallery-side-item">
-                <img
+                <ListingImage
                   src={src}
                   alt=""
                   className="h-full w-full object-cover"

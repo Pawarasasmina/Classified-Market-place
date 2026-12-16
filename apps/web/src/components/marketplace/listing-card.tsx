@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ListingImage } from "@/components/marketplace/listing-image";
 import { getListingMedia } from "@/lib/listing-media";
 import { type MarketplaceListing } from "@/lib/marketplace";
 
@@ -20,7 +21,7 @@ export function ListingCard({
   return (
     <article className="listing-card group">
       <div className="listing-card-media">
-        <img
+        <ListingImage
           src={media.src}
           alt={media.alt}
           className="h-full w-full object-cover transition duration-500 group-hover:scale-[1.04]"
