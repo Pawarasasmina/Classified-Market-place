@@ -286,8 +286,8 @@ export class WalletsService {
         },
       },
     });
-    const payment = await this.requirePaymentsService().createWalletTopUpPaymentIntent(
-      {
+    const payment =
+      await this.requirePaymentsService().createWalletTopUpPaymentIntent({
         transactionId: transaction.id,
         userId,
         amount,
@@ -296,8 +296,7 @@ export class WalletsService {
           reason: 'seller_wallet_top_up',
           walletId: wallet.id,
         },
-      },
-    );
+      });
 
     await this.prisma.transaction.update({
       where: { id: transaction.id },

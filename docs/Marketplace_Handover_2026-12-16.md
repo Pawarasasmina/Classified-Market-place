@@ -1,8 +1,8 @@
 # Classified Marketplace
 ## Project handover and delivery audit
-16 December 2026 • Engineering and product • Internal • Working tree on main at 95e15cd
+16 December 2026 • Engineering and product • Internal • Integration of main 8969526 and dev-stable a9b1a9a
 
-**Where we stopped** — The web marketplace and NestJS API support real browsing, seller workflows and administration. Recent work focused on location selection, search speed and database connection handling. The team has also built parts of the later seller and revenue roadmap. The original cross-platform MVP remains open. Mobile is a starter screen, several checks fail, and payments use a development provider.
+**Where we stopped** — The web marketplace and NestJS API support real browsing, seller workflows and administration. Recent work added Elasticsearch endpoints and photo fallback alongside the existing PostgreSQL marketplace search. The team has also built parts of the later seller and revenue roadmap. The original cross-platform MVP remains open. Mobile is a starter screen, several checks fail, and payments use a development provider.
 
 ### What you can use today
 - **Buyer** — Browse active listings, filter by category and location, open galleries and seller details, save listings, start chats, make offers and report problems. Search and gallery loading were observed locally. Run a two-account test before accepting all interactions.
@@ -15,7 +15,7 @@
 | First release | Stabilize a web-only pilot with test data. Obtain agreement if mobile is deferred. The TRD and delivery plan include both mobile platforms in MVP. |
 | Seller fees | Adopt meeting item 8 as the proposed sequence. Keep real charging off until approval, payment and activation agree across API, UI and ledger. |
 | Customer photos | Choose persistent shared storage before public uploads. Direct Unsplash links solve sample data only. |
-| Existing work | Review the 15 staged files before committing. Reproduce the failing tests on an isolated database before changing business logic. |
+| Existing work | Validate search against a disposable cluster. Reproduce the failing tests on an isolated database before changing business logic. |
 
 ### Reading guide
 Pages 2–3 cover recovery and test evidence. Pages 4–6 map all 39 meeting requirements. Pages 7–10 cover web, backend, mobile, platform and business gaps. Page 11 maps all 24 sprints. Pages 12–13 give the restart backlog, launch checklist and evidence index.
@@ -24,14 +24,14 @@ Pages 2–3 cover recovery and test evidence. Pages 4–6 map all 39 meeting req
 
 # 01 / Recover the workspace
 ## Where work paused
-**Last commit** — main at 95e15cd, “speed and search”, 1 July 2026. June 17–18 commits cover geolocation filtering, nearby-location lookup and the picker. No team sign-off or release date can be inferred from commit history.
+**Integration baseline** — Main 8969526 includes the July search and location work and December handover. The merge adds a9b1a9a from dev-stable. Database retries, seller defaults, analytics options and the shared expiry sweep remain. Expired IDs are removed from the index.
 
-### Preserve the unfinished work
-| Area | Local changes present at review | What to check |
+### Review the integrated work
+| Area | Work carried forward from main | What to check |
 |---|---|---|
 | API • 6 files | JWT strategy, listing query DTO and service, Prisma service, seller profiles and users. Includes connection retries and optional analytics. | Test cold and warm connections, exhausted retries, authentication and listing responses with analytics both enabled and omitted. |
 | Web • 9 files | Home, My Listings, profile, sell, location picker, radius filter, search client, auth data access and marketplace API. | Confirm URL filters, back navigation, denied location access, session expiry, reduced home payload and analytics elsewhere. |
-| Requirements | Meeting PDF is untracked in this checkout. TRD and delivery plan are present. | Keep a team-accessible copy with the agreed requirements. Review staged changes separately from this handover. |
+| Search | New indices, aliases, autocomplete, indexing hooks and reindex scripts. Web cards and details have a photo fallback. | Test search on a real cluster and simulate a broken image. See page 9. |
 
 ### Start locally from the repository root
 | Terminal | PowerShell commands in order | Check |
@@ -41,7 +41,7 @@ Pages 2–3 cover recovery and test evidence. Pages 4–6 map all 39 meeting req
 | 3 • Optional | cd apps/api → npm run db:studio | Inspect records carefully. This can edit the shared database. |
 
 - Run git status --short and git diff --cached first. Check ports 3000 and 3001 with netstat -ano before starting duplicate servers. A compiled API was previously started outside watch mode. Confirm the process owner and restart in watch mode when testing changes.
-- New checkout only — install with npm ci in each app with a lockfile, then npm run db:generate in apps/api. Obtain private environment values separately. Check API_PUBLIC_URL and the web API base, then confirm the intended Neon branch.
+- After pulling changed lockfiles, install with npm ci in each app with a lockfile, then npm run db:generate in apps/api. Set ELASTICSEARCH_NODE, ELASTICSEARCH_LISTINGS_INDEX and ELASTICSEARCH_USERS_INDEX in apps/api/.env. See page 9. Check API_PUBLIC_URL and the web API base, then confirm the intended Neon branch.
 - A Prisma P1001 occurred earlier. A temporary 30-second connection timeout worked. Check endpoint reachability and startup timing if it recurs. Normal startup needs no database reset, push, seed or migration.
 - Use a separate database branch for testing. Keep the shared Neon development data, credentials and uploads out of public release artifacts.
 
@@ -54,7 +54,7 @@ Checks run against the current working tree on 16 December 2026. Commands below 
 | Web • npx tsc --noEmit --incremental false | Passed | Type checks cleanly. Browser coverage remains limited. |
 | API • npx tsc -p tsconfig.build.json --noEmit --incremental false | Passed | Production source types pass with test files excluded. |
 | API • npx tsc --noEmit --incremental false | Failed | 10 diagnostics in two spec files. |
-| API • npm test -- --runInBand --silent | Failed | 200 passed, 14 failed across 25 suites. Four suites failed. |
+| API • npm test -- --runInBand --silent | Failed | 227 passed, 14 failed across 27 suites. Four suites failed. |
 | API • npm run test:e2e -- --runInBand --silent | Failed | 1 passed, 2 failed. Root smoke passed. Both listing tests stop during setup. |
 
 ### Failure register
@@ -64,10 +64,10 @@ Checks run against the current working tree on 16 December 2026. Commands below 
 | src/users/users.service.spec.ts | 2 failures. Admin update tests call listing statistics with incomplete Prisma mocks. Provide the stats dependencies, then confirm notifications only fire on intended changes. |
 | src/boosts/boost-lifecycle.integration.spec.ts | 1 failure. Seller profile dependency missing in the fixture. Provide an approved seller and rerun wallet purchase through expiry. |
 | src/mail/mail.service.spec.ts | 1 failure. Required SMTP host expectation differs from observed behavior. Isolate environment values and test enabled, disabled and incomplete configurations. |
-| test/listings.e2e-spec.ts | PaymentsService missing in the test module. Register required collaborators and retest valid pending submission and invalid fields. |
+| test/listings.e2e-spec.ts | PaymentsService missing in setup. Also provide ListingsIndexer. Register required collaborators and retest valid pending submission and invalid fields. |
 | src/messaging/messaging.service.spec.ts and src/reports/reports.service.spec.ts | Fix decrypt mock signature and optional message handling at 437, 657–658. Type the report mocks with count and findMany used from 107 onward. |
 
-**Interpretation** — Test setup explains several failures. Ranking and quota behavior still need independent checks. Production builds, lint, measured coverage, live provider tests, full browser regression, mobile and load testing were outside this run.
+**Merge checks** — Search suites and shared expiry regression pass. Search HTTP tests mock Elasticsearch. Docker and a live cluster were unavailable. Ranking and quota behavior still need independent checks. Production builds, lint, measured coverage, live provider tests, full browser regression, mobile and load testing were outside this run.
 
 # 03 / Meeting requirements 01–13
 ## Seller onboarding and fees
@@ -140,7 +140,7 @@ TRD §§6, 8, 9, 12. Implementation evidence comes from web routes, API services
 | Register and sign in | Registration, login, email verification and resend, reset, Google path, JWT refresh, logout, session listing and revocation. HTTP-only web cookies. | Verify Google credentials, delivery and redirects in staging. Add Apple login. Exercise rotation, revoked sessions, device logout and expiry. |
 | Verify and post | Phone challenge and verification, Twilio and dev delivery paths. VerifiedPhoneGuard on create and draft publish. Approved seller check for ordinary sellers. | Verify live SMS, expiry, attempts and throttling. Block development previews in production. Test mandatory business email and seller state on all write paths. |
 | Create listings | Multi-step wizard, local recovery, 30-second draft sync logic, client draft keys, category validation, photo reordering, price and coordinates. | Test interrupted uploads, conflicting edits, resume on a second device, duplicate submission, invalid fields and moderation after material edits. |
-| Browse and search | Live category navigation, search, location/radius, price and attribute filters. Recommended, newest and price sorts. | Confirm condition and date filters per category. Add real autocomplete, relevance, distance order, map results and clustering. Validate pagination under load. |
+| Browse and search | Live category navigation, search, location/radius, price and attribute filters. Recommended, newest and price sorts. | Confirm condition and date filters per category. Connect autocomplete and search endpoints to the UI. Verify relevance, distance, map and clustering. Validate pagination under load. |
 | Detail and contact | Gallery and photos page, seller details, related content, views, contact and reporting. | Verify zoom, swipe, related quality, response rates, contact visibility, WhatsApp, Telegram and copy link. Add virtual tours later. |
 | Save and manage | Saved listing API, My Listings, edit and status flows. Saved page contains fallbackSavedSearches. | Build persisted search criteria, matching job, deduplicated email/push alerts and unsubscribe. Test sold, expired, remove, pause, renew and bump actions. |
 | Chat and offers | Conversations, Socket.IO, read actions, typing, structured offers, message types for images/files/cards, preferences, block, report and delete. AES-256-GCM helper. | Test delivery across two sessions, attachment handling, unread totals, reconnect, offline fallback and key rotation. Verify online presence and delivery acknowledgements. |
@@ -183,8 +183,10 @@ TRD §§6, 8, 9, 12. Implementation evidence comes from web routes, API services
 | Current code | TRD target and next evidence |
 |---|---|
 | Prisma PostgreSQL filters use case-insensitive contains. Listing attributes and category schemas use JSON. Coordinate fields support radius logic. | The MVP calls for indexed full-text search. Profile the current query and check SQL plans. Confirm PostGIS point/GiST or an agreed equivalent. Test radius boundaries, area names and bounding boxes. |
-| Search ranking uses application rules. The delivery plan defers Elasticsearch until phase 2 despite the stricter §5 wording. | Define listings_v1 and users_v1, Arabic/English analysis, facets, suggestions, geo sorting, recency, boost, seller trust and distance scoring. Test cluster-to-pin transitions around zoom 12. |
+| apps/api/src/search adds listings_v1, users_v1, stable aliases, query builders and lifecycle hooks. Web search still uses /listings. | Compare /search/listings, /search/users and /search/autocomplete with fixtures. Check bilingual relevance, privacy, radius, expiry and priority before cutover. |
 | No working change stream or shared Redis cache found in this checkout. Some Next.js caching exists. | Stage index backfill, aliases and rollback, Kafka/Debezium updates, delete handling and lag below 500 ms. Plan cache invalidation for views, categories, search, sessions, boosts and rate limits. |
+
+**Local search** — Use http://127.0.0.1:9200 and the two index names above. Omit the example API key locally. Check client 9.x versus Compose 8.19.1 before starting. On an isolated Docker host run npm run es:start from apps/api, then es:create-indices, es:create-aliases, es:reindex-listings, es:reindex-users and es:smoke-search via npm run. Use synthetic data. Verify /search/health and both aliases.
 
 **Trust backlog** — Add duplicate and stock-image checks, prohibited-content review, scam text and price anomaly checks, human escalation and appeals. Reconcile the TRD risk thresholds at 30, 70 and 90 with mandatory manual approval. Validate outcomes against reviewed examples.
 
@@ -214,7 +216,7 @@ The original week numbers describe the plan. No sprint completion dates are assu
 | 01 | Partial • Auth exists. Finish CI, environments, gateway and mobile auth. | 02 | Partial • Profiles, categories and admin exist. Validate roles and mobile parity. |
 | 03 | Partial • Listing wizard, media and lifecycle exist. Prove durable uploads and recovery. | 04 | Partial • Browse, details and favorites exist. Resolve ordering and indexed search. |
 | 05 | Partial • Chat and in-app alerts exist. Prove offline push and mobile conversations. | 06 | Partial • Moderation exists. Close failed checks, deployment, performance and acceptance. |
-| 07 | Open • Search indices, suggestions, aliases and reindex procedure. | 08 | Open • CDC consumers, lag, safe cutover and rollback. |
+| 07 | Partial • Indices, suggestions, aliases and reindex code exist. Verify live. | 08 | Open • CDC consumers, lag, safe cutover and rollback. |
 | 09 | Partial • Dynamic and radius filters. Complete maps, saved queries and alerts. | 10 | Partial • Image checks and some cache use. Finish CDN, resizing, Redis and benchmarks. |
 | 11 | Open • AI moderation and human escalation integration. | 12 | Open • Push delivery, beta stability, device testing and sign-off. |
 | 13 | Partial • Transactions and development webhooks. Add real payment processing. | 14 | Partial • Fees and tiers exist. Fix approval order and add recurring plans. |
@@ -226,17 +228,17 @@ The original week numbers describe the plan. No sprint completion dates are assu
 
 ### Phase gates
 - **Phase 1 • Weeks 3–14** — Substantial web/API progress. Mobile, push, deployment and quality gates remain.
-- **Phase 2 • Weeks 15–26** — Filter work started. Discovery infrastructure, moderation intelligence and beta readiness remain.
+- **Phase 2 • Weeks 15–26** — Search infrastructure and filters started. Live validation, web cutover, moderation and beta readiness remain.
 - **Phase 3 • Weeks 27–38** — Significant seller and wallet groundwork. Live money and recurring revenue remain gated.
 - **Phase 4 • Weeks 39–52** — Manual document and review tools offer a foundation. Most advanced capabilities remain open.
 
 # 11 / Restart backlog
 ## Suggested work order for two developers
-This is a proposed ownership split. Assign actual people and estimates after reproducing the failures. Keep work on isolated data, preserve staged changes and separate fixes from new features.
+This is a proposed ownership split. Assign actual people and estimates after reproducing the failures. Keep work on isolated data, protect the merge baseline and separate fixes from new features.
 
 | Order and owner | Task | Ready to close when |
 |---|---|---|
-| 01 • Both | Preserve the July baseline, review the staged diff and agree release scope. | One reviewed branch reproduces the baseline. A fresh checkout can start on a separate database. Web/mobile, limits and payment decisions are recorded. |
+| 01 • Both | Review the merge, validate Elasticsearch and agree release scope. | One reviewed branch reproduces the baseline. A fresh checkout can start on a separate database. Web/mobile, limits and payment decisions are recorded. |
 | 02 • API | Repair mock types and missing collaborators. Resolve mail configuration and quota expectations. | All type checks and existing suites pass without disabling assertions. Add boundary cases for time, statuses and parallel submissions. |
 | 03 • Web and API | Finish search/location work and compare customer results with query inputs. | Fixed fixtures cover GPS denied, radius edges, parent and child categories, no matches, sort ties, paid, boosted and VIP sellers. URL refresh works. Record timings. |
 | 04 • API | Make storage durable and migrate seven development uploads if the owners permit sharing. | New images persist after redeploy and load on another device. Existing assets survive migration. Private files remain inaccessible to unrelated users. |

@@ -244,10 +244,10 @@ describe('WalletsService', () => {
       { providerRef: 'dev-wallet-payment-1' },
     );
 
-    expect(paymentsService.completeWalletTopUpPaymentForActor).toHaveBeenCalledWith(
-      { id: 'seller-1', role: 'USER' },
-      'transaction-1',
-      { providerRef: 'dev-wallet-payment-1' },
-    );
+    expect(
+      paymentsService.completeWalletTopUpPaymentForActor,
+    ).toHaveBeenCalledWith({ id: 'seller-1', role: 'USER' }, 'transaction-1', {
+      providerRef: 'dev-wallet-payment-1',
+    });
   });
 });

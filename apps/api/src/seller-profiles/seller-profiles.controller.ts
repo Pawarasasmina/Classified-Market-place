@@ -181,9 +181,7 @@ export class SellerProfilesController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(...rolesForPermission('USERS_WRITE'))
   @Put('admin/form')
-  updateAdminSellerFormDefinition(
-    @Body() dto: UpdateSellerFormDefinitionDto,
-  ) {
+  updateAdminSellerFormDefinition(@Body() dto: UpdateSellerFormDefinitionDto) {
     return this.sellerProfilesService.updateSellerFormDefinition(
       dto.schemaDefinition,
     );

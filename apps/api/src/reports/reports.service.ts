@@ -84,7 +84,7 @@ function statusCounts<T extends string>(
     counts[row.status] = row._count._all;
   }
 
-  return counts as Record<T, number>;
+  return counts;
 }
 
 function typeSums<T extends string>(
@@ -100,7 +100,7 @@ function typeSums<T extends string>(
     sums[row.type] = toNumber(row._sum.amount);
   }
 
-  return sums as Record<T, number>;
+  return sums;
 }
 
 function createListingStatusCounts() {
@@ -3863,7 +3863,7 @@ export class ReportsService {
                   (column) =>
                     `${this.formatReportLabel(
                       column,
-                    )}: ${this.formatReportValue((row as Record<string, unknown>)[column])}`,
+                    )}: ${this.formatReportValue(row[column])}`,
                 )
                 .join(' | ')}`;
             }),

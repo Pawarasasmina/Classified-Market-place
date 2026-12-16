@@ -8,6 +8,7 @@ import { ListingStatus, SellerReviewStatus } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
 import { hasAnyAdminPermission } from '../common/admin-permissions';
 import { PrismaService } from '../prisma/prisma.service';
+import { UsersIndexer } from '../search/indexers/users.indexer';
 import { ModerateSellerReviewDto } from './dto/moderate-seller-review.dto';
 import { UpsertSellerRatingDto } from './dto/upsert-seller-rating.dto';
 
@@ -28,7 +29,78 @@ export class RatingsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notifications?: NotificationsService,
+    private readonly usersIndexer?: UsersIndexer,
   ) {}
+
+  private async synchronizeSellerSearchProjection(
+    sellerId: string,
+    summary: {
+      averageRating: number | null;
+      reviewCount: number;
+      reputationScore: number;
+    },
+  ) {
+    if (!this.usersIndexer) {
+      this.logger.warn(
+        `User Elasticsearch sync skipped for ${sellerId}: indexer is unavailable`,
+      );
+      return;
+    }
+
+    const [user, activeListings] = await Promise.all([
+      this.prisma.user.findUnique({
+        where: { id: sellerId },
+        include: {
+          sellerProfile: {
+            include: {
+              privilegeTier: true,
+            },
+          },
+          _count: {
+            select: {
+              listings: true,
+              sellerRatingsReceived: true,
+            },
+          },
+        },
+      }),
+      this.prisma.listing.count({
+        where: { sellerId, status: ListingStatus.ACTIVE },
+      }),
+    ]);
+
+    if (!user) {
+      this.logger.warn(
+        `User Elasticsearch sync skipped for ${sellerId}: user not found`,
+      );
+      return;
+    }
+
+    try {
+      await this.usersIndexer.indexUser({
+        ...user,
+        averageRating: summary.averageRating,
+        totalReviews: summary.reviewCount,
+        activeListings,
+        reputationScore: summary.reputationScore,
+      });
+      this.logger.log(
+        `User ${sellerId} indexed in Elasticsearch after seller rating update`,
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to synchronize user ${sellerId} with Elasticsearch after seller rating update: ${this.getSafeElasticsearchErrorMessage(error)}`,
+      );
+    }
+  }
+
+  private getSafeElasticsearchErrorMessage(error: unknown) {
+    if (error instanceof Error) {
+      return error.message.replace(/\/\/([^/@\s]+)@/g, '//[redacted]@');
+    }
+
+    return 'Unknown Elasticsearch error';
+  }
 
   async getSellerSummary(sellerId: string) {
     const seller = await this.prisma.user.findUnique({
@@ -233,7 +305,7 @@ export class RatingsService {
           averageRating: summary.averageRating,
           ratingCount: summary.ratingCount,
         });
-      } catch (error) {
+      } catch {
         this.logger.warn(
           `Could not persist seller review notification for ${rating.id}`,
         );
@@ -366,6 +438,8 @@ export class RatingsService {
       where: { id: sellerId },
       data: { reputationScore: summary.reputationScore },
     });
+
+    await this.synchronizeSellerSearchProjection(sellerId, summary);
 
     return summary;
   }

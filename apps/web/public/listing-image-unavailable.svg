@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600">
+  <rect width="800" height="600" fill="#f1f0f7"/>
+  <g fill="none" stroke="#858096" stroke-width="8" stroke-linejoin="round">
+    <rect x="320" y="195" width="160" height="130" rx="14"/>
+    <circle cx="365" cy="235" r="14"/>
+    <path d="m325 310 50-50 35 35 30-30 35 45"/>
+  </g>
+  <text x="400" y="380" text-anchor="middle" font-family="Arial, sans-serif" font-size="25" fill="#625b73">Photo unavailable</text>
+</svg>

@@ -32,7 +32,7 @@ describe('ListingsService normal-user posting', () => {
       findMany: jest.Mock;
       findUnique: jest.Mock;
       update: jest.Mock;
-      updateMany: jest.Mock;
+      updateManyAndReturn: jest.Mock;
     };
     marketplaceSetting: {
       findUnique: jest.Mock;
@@ -120,7 +120,7 @@ describe('ListingsService normal-user posting', () => {
           ...listing,
           ...data,
         })),
-        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        updateManyAndReturn: jest.fn().mockResolvedValue([]),
       },
       marketplaceSetting: {
         findUnique: jest.fn().mockResolvedValue(null),
@@ -206,6 +206,30 @@ describe('ListingsService normal-user posting', () => {
       paymentsService as never,
       sellerProfilesService as never,
     );
+  });
+
+  it('shares one expiry sweep and removes only the expired IDs from search', async () => {
+    const deleteListing = jest.fn().mockResolvedValue(undefined);
+    const listings = new ListingsService(
+      prisma as never,
+      mediaService as never,
+      notifications as never,
+      paymentsService as never,
+      sellerProfilesService as never,
+      { deleteListing } as never,
+    );
+    prisma.listing.updateManyAndReturn.mockResolvedValue([{ id: 'expired' }]);
+    prisma.listing.findMany.mockResolvedValue([]);
+    await Promise.all([listings.findAll({}), listings.findAll({})]);
+    await listings.findAll({});
+    expect(prisma.listing.updateManyAndReturn).toHaveBeenCalledTimes(1);
+    expect(prisma.listing.updateManyAndReturn).toHaveBeenCalledWith({
+      where: { status: ListingStatus.ACTIVE, expiresAt: { lt: expect.any(Date) } },
+      data: { status: ListingStatus.EXPIRED },
+      select: { id: true },
+    });
+    expect(deleteListing).toHaveBeenCalledTimes(1);
+    expect(deleteListing).toHaveBeenCalledWith('expired');
   });
 
   it('lets regular users create listings without a seller role and forces moderation', async () => {

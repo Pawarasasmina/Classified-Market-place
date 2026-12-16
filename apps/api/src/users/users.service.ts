@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -8,6 +9,7 @@ import { ListingStatus, MessageType, SellerPriorityTier } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { UsersIndexer } from '../search/indexers/users.indexer';
 import { AdminUpdateUserDto } from './dto/admin-update-user.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
@@ -38,6 +40,7 @@ function sanitizeUser(user: {
   updatedAt: Date;
 }) {
   const { passwordHash: _passwordHash, ...safeUser } = user;
+  void _passwordHash;
 
   return safeUser;
 }
@@ -91,10 +94,72 @@ function normalizeAdminRole(role: string | undefined) {
 
 @Injectable()
 export class UsersService {
+  private readonly logger = new Logger(UsersService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly notifications?: NotificationsService,
+    private readonly usersIndexer?: UsersIndexer,
   ) {}
+
+  private async synchronizeUserSearchProjection(user: unknown, action: string) {
+    const userId = this.readUserId(user);
+
+    if (!this.usersIndexer) {
+      this.logger.warn(
+        `User Elasticsearch sync skipped${userId ? ` for ${userId}` : ''}: indexer is unavailable`,
+      );
+      return;
+    }
+
+    try {
+      await this.usersIndexer.indexUser(user);
+      this.logger.log(
+        `User ${userId ?? 'unknown'} indexed in Elasticsearch after ${action}`,
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to synchronize user ${userId ?? 'unknown'} with Elasticsearch after ${action}: ${this.getSafeElasticsearchErrorMessage(error)}`,
+      );
+    }
+  }
+
+  private async deleteUserSearchProjection(userId: string, action: string) {
+    if (!this.usersIndexer) {
+      this.logger.warn(
+        `User Elasticsearch delete skipped for ${userId}: indexer is unavailable`,
+      );
+      return;
+    }
+
+    try {
+      await this.usersIndexer.deleteUser(userId);
+      this.logger.log(
+        `User ${userId} deleted from Elasticsearch after ${action}`,
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to delete user ${userId} from Elasticsearch after ${action}: ${this.getSafeElasticsearchErrorMessage(error)}`,
+      );
+    }
+  }
+
+  private readUserId(user: unknown) {
+    return user &&
+      typeof user === 'object' &&
+      'id' in user &&
+      typeof user.id === 'string'
+      ? user.id
+      : undefined;
+  }
+
+  private getSafeElasticsearchErrorMessage(error: unknown) {
+    if (error instanceof Error) {
+      return error.message.replace(/\/\/([^/@\s]+)@/g, '//[redacted]@');
+    }
+
+    return 'Unknown Elasticsearch error';
+  }
 
   private async getAdminUserStats(userId: string) {
     const [
@@ -317,6 +382,8 @@ export class UsersService {
       });
     }
 
+    await this.synchronizeUserSearchProjection(user, 'admin update');
+
     return this.attachAdminUserStats(sanitizeUser(user));
   }
 
@@ -400,6 +467,8 @@ export class UsersService {
           : {}),
       },
     });
+
+    await this.synchronizeUserSearchProjection(user, 'profile update');
 
     return sanitizeUser(user);
   }
@@ -508,6 +577,8 @@ export class UsersService {
         },
       }),
     ]);
+
+    await this.deleteUserSearchProjection(userId, 'account deactivation');
 
     return { message: 'Account deactivated successfully' };
   }
