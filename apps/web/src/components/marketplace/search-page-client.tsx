@@ -584,6 +584,12 @@ export function SearchPageClient({
       return;
     }
 
+    if (!hasSearchContext) {
+      setResolvedListings(listings);
+      setIsRecoveringListings(false);
+      return;
+    }
+
     const controller = new AbortController();
 
     async function recoverListings() {

@@ -1,13 +1,11 @@
 import {
   Injectable,
   Logger,
-  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
-import { isPrismaConnectionError } from '../../prisma/prisma-errors';
 import { PrismaService } from '../../prisma/prisma.service';
 
 type JwtPayload = {
@@ -32,34 +30,18 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   private async findUserById(userId: string) {
-    try {
-      return await this.prisma.user.findUnique({
+    return this.prisma.withConnectionRetry(
+      async () =>
+        this.prisma.user.findUnique({
         where: { id: userId },
-      });
-    } catch (error) {
-      if (!isPrismaConnectionError(error)) {
-        throw error;
-      }
-
+        }),
+      `Database is temporarily unavailable during JWT validation for user ${userId}. Please try again shortly.`,
+    ).catch((error) => {
       this.logger.warn(
         `Retrying JWT validation lookup after a database connection error for user ${userId}.`,
       );
-
-      try {
-        await this.prisma.$connect();
-        return await this.prisma.user.findUnique({
-          where: { id: userId },
-        });
-      } catch (retryError) {
-        if (isPrismaConnectionError(retryError)) {
-          throw new ServiceUnavailableException(
-            'Database is temporarily unavailable. Please try again shortly.',
-          );
-        }
-
-        throw retryError;
-      }
-    }
+      throw error;
+    });
   }
 
   async validate(payload: JwtPayload) {

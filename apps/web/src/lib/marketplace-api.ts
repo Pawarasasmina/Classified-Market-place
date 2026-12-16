@@ -70,6 +70,7 @@ type ListingQuery = {
   search?: string;
   categorySlug?: string;
   attributeFilters?: Record<string, string | number | boolean>;
+  includeAnalytics?: boolean;
   sellerId?: string;
   status?: ApiListingStatus;
   location?: string;
@@ -561,7 +562,7 @@ async function apiRequest<T>(
   }: RequestInit & {
     accessToken?: string;
     emptyResponseValue?: T;
-    searchParams?: Record<string, string | number | undefined>;
+    searchParams?: Record<string, string | number | boolean | undefined>;
   } = {},
 ) {
   const url = new URL(path, getApiBaseUrl());
@@ -1177,6 +1178,7 @@ export async function fetchListingsStrict(query: ListingQuery = {}) {
         Object.keys(query.attributeFilters).length > 0
           ? JSON.stringify(query.attributeFilters)
           : undefined,
+      includeAnalytics: query.includeAnalytics,
       sellerId: query.sellerId,
       location: query.location,
       centerLatitude: query.centerLatitude,

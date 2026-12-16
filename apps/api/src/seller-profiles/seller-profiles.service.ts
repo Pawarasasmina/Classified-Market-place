@@ -346,6 +346,9 @@ type SellerProfileWithRelations = Prisma.SellerProfileGetPayload<{
 
 @Injectable()
 export class SellerProfilesService implements OnModuleInit {
+  private defaultsEnsured = false;
+  private defaultsPromise: Promise<void> | null = null;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationsService,
@@ -357,9 +360,13 @@ export class SellerProfilesService implements OnModuleInit {
 
   async getSellerFormDefinition() {
     await this.ensureDefaults();
-    const setting = await this.prisma.marketplaceSetting.findUnique({
-      where: { key: sellerFormSettingKey },
-    });
+    const setting = await this.prisma.withConnectionRetry(
+      () =>
+        this.prisma.marketplaceSetting.findUnique({
+          where: { key: sellerFormSettingKey },
+        }),
+      'Database is temporarily unavailable while loading seller form settings.',
+    );
 
     return normalizeSellerFormDefinition(setting?.value ?? defaultSellerFormDefinition);
   }
@@ -381,10 +388,14 @@ export class SellerProfilesService implements OnModuleInit {
 
   async getMySellerProfile(userId: string) {
     await this.ensureDefaults();
-    const profile = await this.prisma.sellerProfile.findUnique({
-      where: { userId },
-      include: sellerProfileInclude,
-    });
+    const profile = await this.prisma.withConnectionRetry(
+      () =>
+        this.prisma.sellerProfile.findUnique({
+          where: { userId },
+          include: sellerProfileInclude,
+        }),
+      'Database is temporarily unavailable while loading the seller profile.',
+    );
     const formDefinition = await this.getSellerFormDefinition();
 
     if (!profile) {
@@ -1412,34 +1423,57 @@ export class SellerProfilesService implements OnModuleInit {
   }
 
   private async ensureDefaults() {
-    await this.prisma.marketplaceSetting.upsert({
-      where: { key: sellerFormSettingKey },
-      update: {},
-      create: {
-        key: sellerFormSettingKey,
-        value: defaultSellerFormDefinition,
-      },
-    });
+    if (this.defaultsEnsured) {
+      return;
+    }
 
-    for (const tier of defaultPrivilegeTiers) {
-      await this.prisma.sellerPrivilegeTier.upsert({
-        where: { code: tier.code },
-        update: {},
-        create: {
-          ...tier,
-          paidListingFee: new Prisma.Decimal(tier.paidListingFee),
-          sellerLevelUpgradeFee: new Prisma.Decimal(tier.sellerLevelUpgradeFee),
+    if (this.defaultsPromise) {
+      await this.defaultsPromise;
+      return;
+    }
+
+    this.defaultsPromise = this.prisma
+      .withConnectionRetry(
+        async () => {
+          await this.prisma.marketplaceSetting.upsert({
+            where: { key: sellerFormSettingKey },
+            update: {},
+            create: {
+              key: sellerFormSettingKey,
+              value: defaultSellerFormDefinition,
+            },
+          });
+
+          for (const tier of defaultPrivilegeTiers) {
+            await this.prisma.sellerPrivilegeTier.upsert({
+              where: { code: tier.code },
+              update: {},
+              create: {
+                ...tier,
+                paidListingFee: new Prisma.Decimal(tier.paidListingFee),
+                sellerLevelUpgradeFee: new Prisma.Decimal(tier.sellerLevelUpgradeFee),
+              },
+            });
+          }
+
+          for (const badge of defaultBadges) {
+            await this.prisma.sellerBadgeType.upsert({
+              where: { slug: badge.slug },
+              update: {},
+              create: badge,
+            });
+          }
         },
+        'Database is temporarily unavailable while initializing seller defaults.',
+      )
+      .then(() => {
+        this.defaultsEnsured = true;
+      })
+      .finally(() => {
+        this.defaultsPromise = null;
       });
-    }
 
-    for (const badge of defaultBadges) {
-      await this.prisma.sellerBadgeType.upsert({
-        where: { slug: badge.slug },
-        update: {},
-        create: badge,
-      });
-    }
+    await this.defaultsPromise;
   }
 
   private async ensureSellerProfile(

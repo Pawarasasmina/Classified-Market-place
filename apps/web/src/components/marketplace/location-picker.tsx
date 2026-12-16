@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
   defaultMapCenter,
   googleMapsApiKey,
@@ -137,6 +137,9 @@ export function LocationPicker({
     }
 
     let cancelled = false;
+    const initialLatitude = latitude;
+    const initialLongitude = longitude;
+    const initialLocation = location.trim();
 
     const updateMarker = (
       map: any,
@@ -253,15 +256,15 @@ export function LocationPicker({
           return;
         }
         const center =
-          draftLatitude != null && draftLongitude != null
-            ? { lat: draftLatitude, lng: draftLongitude }
+          initialLatitude != null && initialLongitude != null
+            ? { lat: initialLatitude, lng: initialLongitude }
             : defaultMapCenter;
 
         if (!mapRef.current) {
           mapRef.current = new google.maps.Map(mapContainerRef.current, {
             center,
             zoom:
-              draftLatitude != null && draftLongitude != null
+              initialLatitude != null && initialLongitude != null
                 ? 16
                 : 11,
             mapTypeControl: false,
@@ -287,18 +290,18 @@ export function LocationPicker({
         } else {
           mapRef.current.setCenter(center);
           mapRef.current.setZoom(
-            draftLatitude != null && draftLongitude != null ? 16 : 11,
+            initialLatitude != null && initialLongitude != null ? 16 : 11,
           );
         }
 
-        if (draftLatitude != null && draftLongitude != null) {
-          updateMarker(mapRef.current, draftLatitude, draftLongitude, false);
+        if (initialLatitude != null && initialLongitude != null) {
+          updateMarker(mapRef.current, initialLatitude, initialLongitude, false);
           setStatusMessage("Drag the pin or search a new address to adjust the location.");
           return;
         }
 
-        if (draftLocation.trim()) {
-          runAddressSearch(mapRef.current, draftLocation);
+        if (initialLocation) {
+          runAddressSearch(mapRef.current, initialLocation);
         } else {
           setStatusMessage("Search an address or click on the map to drop a pin.");
         }
@@ -312,11 +315,9 @@ export function LocationPicker({
     return () => {
       cancelled = true;
     };
-  }, [open, draftLatitude, draftLongitude, draftLocation]);
+  }, [open, latitude, longitude, location, googleWindow]);
 
-  function handleSearchSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-
+  function handleSearchSubmit() {
     if (!mapRef.current) {
       setStatusMessage("Google Maps is still loading.");
       return;
@@ -366,6 +367,16 @@ export function LocationPicker({
       .catch(() => {
         setStatusMessage("Address search is unavailable right now.");
       });
+  }
+
+  function handleSearchKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
+    if (event.key !== "Enter") {
+      return;
+    }
+
+    event.preventDefault();
+    event.stopPropagation();
+    handleSearchSubmit();
   }
 
   function handleConfirm() {
@@ -419,9 +430,9 @@ export function LocationPicker({
       </div>
 
       {open ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(15,23,42,0.55)] p-4">
-          <div className="relative w-full max-w-5xl overflow-hidden rounded-[1.9rem] border border-[var(--line)] bg-white shadow-[0_40px_100px_rgba(15,23,42,0.18)]">
-            <div className="border-b border-[var(--line)] bg-[radial-gradient(circle_at_top_left,rgba(109,70,255,0.12),transparent_45%),linear-gradient(180deg,rgba(255,255,255,0.92),rgba(255,255,255,1))] px-5 py-5">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(15,23,42,0.55)] p-3 sm:p-4">
+          <div className="relative flex max-h-[calc(100vh-1.5rem)] w-full max-w-5xl flex-col overflow-hidden rounded-[1.9rem] border border-[var(--line)] bg-white shadow-[0_40px_100px_rgba(15,23,42,0.18)] sm:max-h-[calc(100vh-2rem)]">
+            <div className="shrink-0 border-b border-[var(--line)] bg-[radial-gradient(circle_at_top_left,rgba(109,70,255,0.12),transparent_45%),linear-gradient(180deg,rgba(255,255,255,0.92),rgba(255,255,255,1))] px-5 py-5 pr-20">
               <div>
                 <p className="section-eyebrow">Location picker</p>
                 <h3 className="mt-1 text-[1.45rem] font-black text-[var(--foreground)]">
@@ -442,9 +453,9 @@ export function LocationPicker({
               <XIcon />
             </button>
 
-            <div className="grid gap-4 px-5 py-4 lg:grid-cols-[320px,minmax(0,1fr)]">
-              <div className="grid gap-4">
-                <form onSubmit={handleSearchSubmit} className="grid gap-2">
+            <div className="grid flex-1 gap-4 overflow-y-auto px-4 py-4 sm:px-5 lg:grid-cols-[320px,minmax(0,1fr)]">
+              <div className="grid content-start gap-4">
+                <div className="grid gap-2">
                   <label className="grid gap-2">
                     <span className="text-sm font-bold">Search address</span>
                     <div className="flex items-center gap-3 rounded-[1.1rem] border border-[var(--line)] bg-[var(--surface)] px-4 py-3 shadow-[0_10px_24px_rgba(15,23,42,0.06)]">
@@ -452,45 +463,32 @@ export function LocationPicker({
                       <input
                         value={searchAddress}
                         onChange={(event) => setSearchAddress(event.target.value)}
+                        onKeyDown={handleSearchKeyDown}
                         placeholder="Search by address or area"
                         className="w-full border-0 bg-transparent text-sm outline-none"
                       />
                     </div>
                   </label>
-                  <button className="action-primary inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold">
+                  <button
+                    type="button"
+                    onClick={handleSearchSubmit}
+                    className="action-primary inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold"
+                  >
                     <SearchIcon />
                     Search address
                   </button>
-                </form>
+                </div>
 
-                <div className="grid gap-3 rounded-[1.25rem] border border-[var(--line)] bg-[var(--surface-strong)] p-4">
+                <div className="grid gap-2 rounded-[1.25rem] border border-[var(--line)] bg-[var(--surface-strong)] p-4">
                   <div>
                     <p className="text-sm font-bold text-[var(--foreground)]">
                       Selected address
                     </p>
-                    <p className="mt-2 text-sm text-[var(--muted)]">
+                    <p className="mt-1 text-sm text-[var(--foreground)]">
                       {draftLocation.trim() || "No address chosen yet."}
                     </p>
                   </div>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <div className="rounded-xl border border-[var(--line)] bg-white/70 px-3 py-3">
-                      <p className="text-[0.7rem] font-black uppercase tracking-[0.16em] text-[var(--muted)]">
-                        Latitude
-                      </p>
-                      <p className="mt-1 text-sm font-semibold text-[var(--foreground)]">
-                        {draftLatitude != null ? draftLatitude.toFixed(5) : "Not set"}
-                      </p>
-                    </div>
-                    <div className="rounded-xl border border-[var(--line)] bg-white/70 px-3 py-3">
-                      <p className="text-[0.7rem] font-black uppercase tracking-[0.16em] text-[var(--muted)]">
-                        Longitude
-                      </p>
-                      <p className="mt-1 text-sm font-semibold text-[var(--foreground)]">
-                        {draftLongitude != null ? draftLongitude.toFixed(5) : "Not set"}
-                      </p>
-                    </div>
-                  </div>
-                  <p className="text-sm text-[var(--foreground)]">
+                  <p className="text-xs text-[var(--muted)]">
                     {draftLatitude != null && draftLongitude != null
                       ? "Exact map pin selected"
                       : "No pin selected"}
@@ -502,37 +500,39 @@ export function LocationPicker({
                     {statusMessage}
                   </p>
                 ) : null}
-
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDraftLatitude(null);
-                      setDraftLongitude(null);
-                      setDraftLocation("");
-                      setSearchAddress("");
-                      markerRef.current?.setVisible(false);
-                      setStatusMessage("Map pin cleared. You can search again or click the map.");
-                    }}
-                    className="rounded-md border border-[var(--line)] px-4 py-2 text-sm font-semibold"
-                  >
-                    Clear pin
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleConfirm}
-                    className="action-primary px-4 py-2 text-sm font-semibold"
-                  >
-                    Use this location
-                  </button>
-                </div>
               </div>
 
               <div className="overflow-hidden rounded-[1.5rem] border border-[var(--line)] bg-[var(--surface-strong)] shadow-[0_16px_36px_rgba(15,23,42,0.08)]">
                 <div
                   ref={mapContainerRef}
-                  className="h-[420px] w-full bg-[linear-gradient(135deg,#f6efe6,#d7e5dd)]"
+                  className="h-[360px] w-full bg-[linear-gradient(135deg,#f6efe6,#d7e5dd)] sm:h-[440px] lg:h-[520px]"
                 />
+              </div>
+            </div>
+
+            <div className="shrink-0 border-t border-[var(--line)] bg-white/95 px-4 py-4 backdrop-blur sm:px-5">
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraftLatitude(null);
+                    setDraftLongitude(null);
+                    setDraftLocation("");
+                    setSearchAddress("");
+                    markerRef.current?.setVisible(false);
+                    setStatusMessage("Map pin cleared. You can search again or click the map.");
+                  }}
+                  className="rounded-md border border-[var(--line)] px-4 py-2 text-sm font-semibold"
+                >
+                  Clear pin
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirm}
+                  className="action-primary px-4 py-2 text-sm font-semibold"
+                >
+                  Use this location
+                </button>
               </div>
             </div>
           </div>

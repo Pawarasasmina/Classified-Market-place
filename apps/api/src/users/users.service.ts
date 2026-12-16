@@ -170,10 +170,14 @@ export class UsersService {
   }
 
   async getCurrentUser(userId: string) {
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: safeUserSelect,
-    });
+    const user = await this.prisma.withConnectionRetry(
+      () =>
+        this.prisma.user.findUnique({
+          where: { id: userId },
+          select: safeUserSelect,
+        }),
+      'Database is temporarily unavailable while loading the current user.',
+    );
 
     if (!user) {
       throw new NotFoundException('User not found');

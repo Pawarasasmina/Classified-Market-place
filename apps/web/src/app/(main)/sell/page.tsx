@@ -7,10 +7,7 @@ import { getPhoneVerificationPath } from "@/lib/redirects";
 
 export default async function SellPage() {
   const { accessToken, user } = await requireSessionContext("/sell");
-  const sellerProfileEnvelope = await fetchMySellerProfile(accessToken).catch(() => ({
-    sellerProfile: null,
-    formDefinition: { fields: [] },
-  }));
+  const sellerProfileEnvelope = await fetchMySellerProfile(accessToken);
 
   const approvedSeller =
     sellerProfileEnvelope.sellerProfile?.status === "APPROVED";

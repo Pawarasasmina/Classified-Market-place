@@ -152,10 +152,7 @@ export default async function ProfilePage() {
   ] = await Promise.all([
     fetchMyListings(accessToken),
     fetchSellerRatingSummary(user.id),
-    fetchMySellerProfile(accessToken).catch(() => ({
-      sellerProfile: null,
-      formDefinition: { fields: [] },
-    })),
+    fetchMySellerProfile(accessToken),
     fetchMySellerPrivileges(accessToken).catch(() => []),
     fetchReceivedSellerRatings(accessToken).catch(() => []),
   ]);

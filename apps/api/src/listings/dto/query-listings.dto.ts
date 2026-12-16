@@ -1,6 +1,7 @@
 import { BoostPlacement, ListingStatus } from '@prisma/client';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
+  IsBoolean,
   IsEnum,
   IsIn,
   IsInt,
@@ -12,6 +13,11 @@ import {
 } from 'class-validator';
 
 export class QueryListingsDto {
+  @IsOptional()
+  @Transform(({ value }) => toOptionalBoolean(value))
+  @IsBoolean()
+  includeAnalytics?: boolean;
+
   @IsOptional()
   @IsString()
   search?: string;
@@ -83,4 +89,20 @@ export class QueryListingsDto {
   @Min(1)
   @Max(1000)
   take?: number;
+}
+
+function toOptionalBoolean(value: unknown) {
+  if (value === undefined || value === null || value === '') {
+    return undefined;
+  }
+
+  if (value === true || value === 'true') {
+    return true;
+  }
+
+  if (value === false || value === 'false') {
+    return false;
+  }
+
+  return value;
 }

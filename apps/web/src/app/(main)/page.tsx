@@ -213,7 +213,7 @@ export default async function HomePage(props: HomePageProps) {
 
   const [categories, listings, advertisementBanners, favoriteListings] = await Promise.all([
     fetchCategories(),
-    fetchListings({ take: 100 }),
+    fetchListings({ take: 100, includeAnalytics: false }),
     fetchHomeAdvertisementBanners(),
     session ? fetchMySavedListings(session.accessToken).catch(() => []) : [],
   ]);

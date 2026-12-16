@@ -238,6 +238,10 @@ type ListingEngagementStats = {
   savedByViewer: boolean;
 };
 
+type ListingSupplementalOptions = {
+  includeAnalytics?: boolean;
+};
+
 const priorityRuleInclude = {
   boostPackage: {
     select: {
@@ -839,6 +843,8 @@ function withoutRankingTransactions(listing: RankedListingWithIncludes) {
 @Injectable()
 export class ListingsService implements OnModuleInit {
   private readonly logger = new Logger(ListingsService.name);
+  private lastListingExpirySweepAt = 0;
+  private listingExpirySweepPromise: Promise<void> | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -849,17 +855,40 @@ export class ListingsService implements OnModuleInit {
   ) {}
 
   private async expireDueListings() {
-    await this.prisma.listing.updateMany({
-      where: {
-        status: ListingStatus.ACTIVE,
-        expiresAt: {
-          lt: new Date(),
+    const now = Date.now();
+
+    if (this.listingExpirySweepPromise) {
+      await this.listingExpirySweepPromise;
+      return;
+    }
+
+    if (now - this.lastListingExpirySweepAt < 60_000) {
+      return;
+    }
+
+    this.lastListingExpirySweepAt = now;
+    this.listingExpirySweepPromise = this.prisma.listing
+      .updateMany({
+        where: {
+          status: ListingStatus.ACTIVE,
+          expiresAt: {
+            lt: new Date(),
+          },
         },
-      },
-      data: {
-        status: ListingStatus.EXPIRED,
-      },
-    });
+        data: {
+          status: ListingStatus.EXPIRED,
+        },
+      })
+      .then(() => undefined)
+      .catch((error) => {
+        this.lastListingExpirySweepAt = 0;
+        throw error;
+      })
+      .finally(() => {
+        this.listingExpirySweepPromise = null;
+      });
+
+    await this.listingExpirySweepPromise;
   }
 
   private getLifecycleDataForStatus(
@@ -1969,6 +1998,7 @@ export class ListingsService implements OnModuleInit {
     const attributeFilters = parseAttributeFilterPayload(query.attributeFilters);
     const hasAttributeFilters = Object.keys(attributeFilters).length > 0;
     const hasCoordinateRadius = hasCoordinateRadiusFilter(query);
+    const includeAnalytics = query.includeAnalytics !== false;
     const now = new Date();
     const take = query.take ?? 25;
     const where: Prisma.ListingWhereInput = {
@@ -2075,6 +2105,8 @@ export class ListingsService implements OnModuleInit {
               now,
             ),
         })),
+        undefined,
+        { includeAnalytics },
       );
     }
 
@@ -2103,6 +2135,8 @@ export class ListingsService implements OnModuleInit {
           )
           .slice(0, take)
           .map((listing) => withoutListHeavyAttributes(listing)),
+        undefined,
+        { includeAnalytics },
       );
     }
 
@@ -2285,6 +2319,8 @@ export class ListingsService implements OnModuleInit {
 
     return this.attachSellerRatingSummaries(
       listings.map((listing) => withoutRankingTransactions(listing)),
+      undefined,
+      { includeAnalytics },
     );
   }
 
@@ -3325,10 +3361,12 @@ export class ListingsService implements OnModuleInit {
   private async attachSellerRatingSummary<T extends ListingWithSeller>(
     listing: T,
     viewerId?: string,
+    options?: ListingSupplementalOptions,
   ) {
     const [listingWithSummary] = await this.attachSellerRatingSummaries(
       [listing],
       viewerId,
+      options,
     );
 
     return listingWithSummary;
@@ -3337,16 +3375,21 @@ export class ListingsService implements OnModuleInit {
   private async attachSellerRatingSummaries<T extends ListingWithSeller>(
     listings: T[],
     viewerId?: string,
+    options?: ListingSupplementalOptions,
   ) {
     if (!listings.length) {
       return listings;
     }
 
+    const includeAnalytics = options?.includeAnalytics !== false;
+
     const [summaries, engagementStats] = await Promise.all([
       this.getSellerRatingSummaryMap(
         listings.map((listing) => listing.sellerId),
       ),
-      this.getListingEngagementStatsMap(listings, viewerId),
+      includeAnalytics
+        ? this.getListingEngagementStatsMap(listings, viewerId)
+        : Promise.resolve(new Map<string, ListingEngagementStats>()),
     ]);
 
     return listings.map((listing) => {

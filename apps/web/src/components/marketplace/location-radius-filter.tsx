@@ -161,10 +161,15 @@ export function LocationRadiusFilter({
   const markerRef = useRef<any>(null);
   const geocoderRef = useRef<any>(null);
   const circleRef = useRef<any>(null);
+  const draftRadiusRef = useRef(draftRadius);
   const radiusProgressPercent =
     ((draftRadius - minRadius) / (maxRadius - minRadius)) * 100;
 
   useBodyScrollLock(open);
+
+  useEffect(() => {
+    draftRadiusRef.current = draftRadius;
+  }, [draftRadius]);
 
   useEffect(() => {
     if (!open) {
@@ -285,6 +290,9 @@ export function LocationRadiusFilter({
     }
 
     let cancelled = false;
+    const initialLatitude = value.latitude;
+    const initialLongitude = value.longitude;
+    const initialLocation = value.location.trim();
 
     const updateCircle = (map: any, lat: number, lng: number, radiusKm: number) => {
       const GoogleCircle = googleWindow?.google?.maps?.Circle;
@@ -337,7 +345,7 @@ export function LocationRadiusFilter({
 
           setDraftLatitude(nextLat);
           setDraftLongitude(nextLng);
-          updateCircle(map, nextLat, nextLng, draftRadius);
+          updateCircle(map, nextLat, nextLng, draftRadiusRef.current);
           setStatusMessage("Refining the pinned location...");
 
           void resolveReverseGeocode(nextLat, nextLng)
@@ -367,7 +375,7 @@ export function LocationRadiusFilter({
 
       markerRef.current?.setMap(map);
       markerRef.current?.setVisible(true);
-      updateCircle(map, lat, lng, draftRadius);
+      updateCircle(map, lat, lng, draftRadiusRef.current);
 
       if (fitRadius && circleRef.current?.getBounds?.()) {
         map.fitBounds(circleRef.current.getBounds(), 48);
@@ -395,14 +403,14 @@ export function LocationRadiusFilter({
         geocoderRef.current ??= new google.maps.Geocoder();
 
         const center =
-          draftLatitude != null && draftLongitude != null
-            ? { lat: draftLatitude, lng: draftLongitude }
+          initialLatitude != null && initialLongitude != null
+            ? { lat: initialLatitude, lng: initialLongitude }
             : defaultMapCenter;
 
         if (!mapRef.current) {
           mapRef.current = new google.maps.Map(mapContainerRef.current, {
             center,
-            zoom: draftLatitude != null && draftLongitude != null ? 12 : 9,
+            zoom: initialLatitude != null && initialLongitude != null ? 12 : 9,
             mapTypeControl: false,
             fullscreenControl: false,
             streetViewControl: false,
@@ -447,17 +455,17 @@ export function LocationRadiusFilter({
         } else {
           mapRef.current.setCenter(center);
           mapRef.current.setZoom(
-            draftLatitude != null && draftLongitude != null ? 12 : 9,
+            initialLatitude != null && initialLongitude != null ? 12 : 9,
           );
         }
 
-        if (draftLatitude != null && draftLongitude != null) {
-          updateMarker(mapRef.current, draftLatitude, draftLongitude);
+        if (initialLatitude != null && initialLongitude != null) {
+          updateMarker(mapRef.current, initialLatitude, initialLongitude);
 
-          if (!draftLocation.trim()) {
+          if (!initialLocation) {
             setStatusMessage("Refining the pinned location...");
 
-            void resolveReverseGeocode(draftLatitude, draftLongitude)
+            void resolveReverseGeocode(initialLatitude, initialLongitude)
               .then((refinedLocation) => {
                 if (cancelled || !refinedLocation) {
                   return;
@@ -488,7 +496,7 @@ export function LocationRadiusFilter({
         if (draftLocation.trim()) {
           setStatusMessage("Searching location...");
 
-          void resolveAddressSearch(draftLocation)
+          void resolveAddressSearch(initialLocation)
             .then((match) => {
               if (cancelled) {
                 return;
@@ -536,13 +544,27 @@ export function LocationRadiusFilter({
     };
   }, [
     canUseInteractiveMap,
-    draftLatitude,
-    draftLocation,
-    draftLongitude,
-    draftRadius,
     googleWindow,
     open,
+    value.latitude,
+    value.location,
+    value.longitude,
   ]);
+
+  useEffect(() => {
+    if (
+      !open ||
+      !mapRef.current ||
+      !circleRef.current ||
+      draftLatitude == null ||
+      draftLongitude == null
+    ) {
+      return;
+    }
+
+    circleRef.current.setCenter({ lat: draftLatitude, lng: draftLongitude });
+    circleRef.current.setRadius(draftRadius * 1000);
+  }, [draftLatitude, draftLongitude, draftRadius, open]);
 
   function handleSearchSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

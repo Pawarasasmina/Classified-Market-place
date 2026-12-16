@@ -1477,10 +1477,7 @@ type MyListingsPageProps = {
 export default async function MyListingsPage(props: MyListingsPageProps) {
   const searchParams = await props.searchParams;
   const { accessToken, user } = await requireSessionContext("/my-listings");
-  const sellerProfileEnvelope = await fetchMySellerProfile(accessToken).catch(() => ({
-    sellerProfile: null,
-    formDefinition: { fields: [] },
-  }));
+  const sellerProfileEnvelope = await fetchMySellerProfile(accessToken);
 
   if (sellerProfileEnvelope.sellerProfile?.status !== "APPROVED") {
     return (

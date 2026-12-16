@@ -16,6 +16,13 @@ import {
   setSessionTokens,
 } from "@/lib/session";
 
+function shouldClearSessionForRefreshError(error: unknown) {
+  return (
+    error instanceof MarketplaceApiError &&
+    (error.status === 401 || error.status === 403)
+  );
+}
+
 async function refreshSessionContext(refreshToken: string) {
   try {
     const refreshed = await refreshSession(refreshToken);
@@ -24,8 +31,11 @@ async function refreshSessionContext(refreshToken: string) {
       accessToken: refreshed.accessToken,
       user: refreshed.user,
     };
-  } catch {
-    await clearAccessToken().catch(() => null);
+  } catch (error) {
+    if (shouldClearSessionForRefreshError(error)) {
+      await clearAccessToken().catch(() => null);
+    }
+
     return null;
   }
 }
