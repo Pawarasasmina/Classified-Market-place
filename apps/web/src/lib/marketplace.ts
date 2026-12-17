@@ -263,6 +263,7 @@ export type ApiPublicSellerProfile = {
 };
 
 export type ApiListingStatus =
+  | "APPROVED_UNPAID"
   | "PENDING"
   | "ACTIVE"
   | "PAUSED"
@@ -1383,6 +1384,7 @@ export type MarketplaceListing = {
   longitude?: number | null;
   condition: string;
   status:
+    | "Approved unpaid"
     | "Pending"
     | "Active"
     | "Paused"
@@ -1460,6 +1462,7 @@ export type MarketplaceTransaction = {
   statusLabel: string;
   amountValue: number;
   amountLabel: string;
+  checkoutUrl?: string;
   provider: string | null;
   providerRef: string | null;
   createdAt: string;
@@ -1593,6 +1596,7 @@ export type AdminBooking = {
 };
 
 export type FormActionState = {
+  redirectTo?: string;
   message?: string | null;
   fieldErrors?: Record<string, string>;
   draftListingId?: string;
@@ -2050,6 +2054,8 @@ function humanizeListingStatus(
   status: ApiListingStatus,
 ): MarketplaceListing["status"] {
   switch (status) {
+    case "APPROVED_UNPAID":
+      return "Approved unpaid";
     case "PENDING":
       return "Pending";
     case "ACTIVE":
@@ -2346,6 +2352,9 @@ export function mapTransaction(
     amountLabel: formatPrice(safeAmount, transaction.currency),
     provider: transaction.provider,
     providerRef: transaction.providerRef,
+    checkoutUrl: typeof transaction.metadata?.checkoutUrl === "string" &&
+      transaction.metadata.checkoutUrl.startsWith("https://")
+      ? transaction.metadata.checkoutUrl : undefined,
     createdAt: transaction.createdAt,
     createdLabel: formatShortDate(transaction.createdAt) ?? "Recently",
     listingTitle: transaction.listing?.title ?? null,

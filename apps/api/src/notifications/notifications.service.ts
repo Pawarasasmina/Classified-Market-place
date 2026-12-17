@@ -244,9 +244,11 @@ export class NotificationsService {
       title: this.getListingStatusTitle(input.status),
       body:
         input.body ??
-        `${input.listingTitle} is now ${input.status.toLowerCase()}.`,
+        (input.status === ListingStatus.APPROVED_UNPAID
+          ? `${input.listingTitle} was approved. It stays private until payment is confirmed.`
+          : `${input.listingTitle} is now ${input.status.toLowerCase()}.`),
       metadata: {
-        deepLink: `/listings/${input.listingId}`,
+        deepLink: input.status === ListingStatus.ACTIVE ? `/listings/${input.listingId}` : '/my-listings',
         status: input.status,
         ...input.metadata,
       },
@@ -526,6 +528,8 @@ export class NotificationsService {
 
   private getListingStatusTitle(status: ListingStatus) {
     switch (status) {
+      case ListingStatus.APPROVED_UNPAID:
+        return 'Listing approved, payment required';
       case ListingStatus.ACTIVE:
         return 'Listing approved';
       case ListingStatus.REJECTED:

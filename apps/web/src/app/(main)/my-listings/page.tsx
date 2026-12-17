@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ListingImage } from "@/components/marketplace/listing-image";
 import {
   boostListingAction,
   deleteListingAction,
@@ -254,7 +255,7 @@ function getListingPaymentInfo(
   const transaction = listingFeeTransactions.get(listing.id);
   const status = transaction
     ? transaction.status
-    : listing.listingPaymentMode === "PAID"
+    : listing.status === "Approved unpaid"
       ? "PENDING"
       : listing.paidPriorityEnabled
         ? "MANUAL_PAID"
@@ -268,14 +269,17 @@ function getListingPaymentInfo(
         : undefined) ??
       (listing.paidPriorityEnabled ? "Manual priority" : "No listing fee"),
     createdLabel: transaction?.createdLabel,
-    detail: transaction
+    detail: !transaction && listing.listingPaymentMode === "PAID" && listing.status !== "Approved unpaid"
+      ? listing.status === "Pending" ? "Fee assessed after approval. No payment due yet." : "No payment requested."
+      : transaction
       ? `${transaction.amountLabel} / ${transaction.statusLabel}`
       : listing.listingPaymentMode === "PAID"
-        ? "Paid listing fallback created after free quota was used"
+        ? "Waiting for payment confirmation"
         : listing.paidPriorityEnabled
           ? "Admin-paid priority is enabled"
           : "Covered by free listing allowance",
-    label: getListingPaymentLabel(status),
+    label: !transaction && listing.listingPaymentMode === "PAID" && listing.status !== "Approved unpaid"
+      ? "No payment due" : getListingPaymentLabel(status),
     status,
     tone: getListingPaymentTone(status),
     transaction,
@@ -300,7 +304,7 @@ function getListingPaymentSummary(
         info.status === "REFUNDED"
       ) {
         summary.needsAttention += 1;
-      } else {
+      } else if (listing.listingPaymentMode !== "PAID") {
         summary.included += 1;
       }
 
@@ -1737,13 +1741,11 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
                 className="panel seller-listing-row grid gap-4 md:grid-cols-[11rem_1fr_minmax(13rem,16rem)] md:items-start"
               >
                 <div className="seller-listing-row__media overflow-hidden rounded-md bg-[var(--surface-strong)]">
-                  {listing.imageUrls[0] ? (
-                    <img
-                      src={listing.imageUrls[0]}
-                      alt=""
-                      className="h-full w-full object-cover"
-                    />
-                  ) : null}
+                  <ListingImage
+                    src={listing.imageUrls[0]}
+                    alt={listing.title}
+                    className="h-full w-full object-cover"
+                  />
                 </div>
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -1777,6 +1779,11 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
                         ? ` on ${formatReviewDate(listing.submittedAt)}`
                         : ""}. Waiting for admin review.
                     </div>
+                  ) : null}
+                  {listing.status === "Approved unpaid" ? (
+                    <p className="mt-2 rounded-md border border-[var(--line)] px-3 py-2 text-sm">
+                      Approved. Your listing stays private until payment is confirmed.
+                    </p>
                   ) : null}
                   {listing.status === "Rejected" ? (
                     <div className="mt-2 rounded-md border border-[rgba(217,93,57,0.24)] bg-[var(--brand-soft)] px-3 py-2 text-sm text-[var(--brand-strong)]">
@@ -1852,12 +1859,12 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
                   >
                     Edit ad
                   </Link>
-                  {paymentInfo.transaction?.status === "PENDING" ? (
+                  {listing.status === "Approved unpaid" && paymentInfo.transaction?.status === "PENDING" ? (
                     <Link
                       href={`/listings/${listing.id}/checkout?transactionId=${paymentInfo.transaction.id}`}
                       className="action-primary px-3 py-2 text-center text-sm font-semibold"
                     >
-                      Continue checkout
+                      View payment request
                     </Link>
                   ) : null}
                   {listing.status === "Active" && !listing.isBoosted ? (

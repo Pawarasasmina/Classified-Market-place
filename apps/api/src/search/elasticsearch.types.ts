@@ -33,6 +33,7 @@ export interface ListingSearchDocument {
   id: string;
   title?: string;
   description?: string;
+  locationLabel?: string;
   categoryId?: string;
   categorySlug?: string;
   categoryName?: string;

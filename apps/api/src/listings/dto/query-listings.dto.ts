@@ -19,6 +19,11 @@ export class QueryListingsDto {
   includeAnalytics?: boolean;
 
   @IsOptional()
+  @Transform(({ value }) => toOptionalBoolean(value))
+  @IsBoolean()
+  includeSellerRatings?: boolean;
+
+  @IsOptional()
   @IsString()
   search?: string;
 

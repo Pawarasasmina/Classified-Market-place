@@ -36,6 +36,7 @@ describe('MediaController', () => {
       { id: 'user-1' },
       file,
       undefined,
+      undefined,
     );
   });
 

@@ -11,6 +11,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { ListingImageInputDto } from './listing-image-input.dto';
+import { MAX_LISTING_IMAGES } from '../../media/media.constants';
 
 export class SaveListingDraftDto {
   @IsString()
@@ -66,7 +67,7 @@ export class SaveListingDraftDto {
 
   @IsOptional()
   @IsArray()
-  @ArrayMaxSize(20)
+  @ArrayMaxSize(MAX_LISTING_IMAGES)
   @ValidateNested({ each: true })
   @Type(() => ListingImageInputDto)
   images?: ListingImageInputDto[];

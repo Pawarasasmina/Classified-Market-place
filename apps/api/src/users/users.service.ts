@@ -6,6 +6,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ListingStatus, MessageType, SellerPriorityTier } from '@prisma/client';
+import { publicListingWhere } from '../listings/listing-visibility';
 import * as bcrypt from 'bcrypt';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -267,9 +268,7 @@ export class UsersService {
           },
         },
         listings: {
-          where: {
-            status: ListingStatus.ACTIVE,
-          },
+          where: publicListingWhere(),
           orderBy: { createdAt: 'desc' },
           take: 10,
           include: {

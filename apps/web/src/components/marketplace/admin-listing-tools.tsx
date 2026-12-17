@@ -1,6 +1,6 @@
 "use client";
 
-/* eslint-disable @next/next/no-img-element */
+import { ListingImage } from "./listing-image";
 
 import { useEffect, useId, useState } from "react";
 import type { MarketplaceListing } from "@/lib/marketplace";
@@ -106,7 +106,7 @@ export function AdminListingTools({ listing }: AdminListingToolsProps) {
               <div className="admin-modal-main">
                 {images[0] ? (
                   <div className="admin-modal-media">
-                    <img src={images[0]} alt={listing.title} />
+                    <ListingImage src={images[0]} alt={listing.title} />
                   </div>
                 ) : (
                   <div className="admin-modal-media admin-modal-media-empty">
@@ -135,7 +135,7 @@ export function AdminListingTools({ listing }: AdminListingToolsProps) {
                     <h3>Photos</h3>
                     <div className="admin-modal-gallery">
                       {images.slice(0, 6).map((src, index) => (
-                        <img key={`${src}-${index}`} src={src} alt="" />
+                        <ListingImage key={`${src}-${index}`} src={src} alt="" />
                       ))}
                     </div>
                   </div>

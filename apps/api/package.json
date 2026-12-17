@@ -9,6 +9,8 @@
     "build": "nest build",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "start": "nest start",
+    "es:local": "node scripts/start-local-search.cjs",
+    "prestart:dev": "node scripts/start-local-search.cjs --optional",
     "start:dev": "nest start --watch",
     "start:debug": "nest start --debug --watch",
     "prestart:prod": "npm run build",
@@ -27,6 +29,7 @@
     "es:create-aliases": "ts-node src/search/scripts/create-aliases.ts",
     "es:reindex-listings": "ts-node src/search/scripts/reindex-listings.ts",
     "es:reindex-users": "ts-node src/search/scripts/reindex-users.ts",
+    "es:release": "ts-node src/search/scripts/index-release.ts",
     "es:smoke-search": "ts-node src/search/scripts/smoke-search.ts",
     "test": "jest",
     "test:watch": "jest --watch",
@@ -35,7 +38,7 @@
     "test:e2e": "jest --config ./test/jest-e2e.json"
   },
   "dependencies": {
-    "@elastic/elasticsearch": "^9.4.2",
+    "@elastic/elasticsearch": "8.19.1",
     "@nestjs/common": "^11.0.1",
     "@nestjs/config": "^4.0.4",
     "@nestjs/core": "^11.0.1",

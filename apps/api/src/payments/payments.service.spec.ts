@@ -147,6 +147,141 @@ describe('PaymentsService', () => {
     );
   });
 
+  describe('listing approval payments', () => {
+    const fee = {
+      ...transaction,
+      type: TransactionType.LISTING_FEE,
+      provider: 'sandbox',
+    };
+    const confirmation = {
+      provider: fee.provider,
+      providerRef: fee.providerRef,
+      verified: true,
+      status: 'succeeded',
+      amount: '25.00',
+      currency: fee.currency,
+    };
+    let updateMany: jest.Mock;
+
+    beforeEach(() => {
+      provider.name = fee.provider;
+      provider.parseWebhook.mockResolvedValue(confirmation);
+      prisma.transaction.findFirst.mockResolvedValue(fee);
+      updateMany = jest.fn().mockResolvedValue({ count: 1 });
+      Object.assign(prisma, {
+        listing: {
+          findUnique: jest.fn().mockResolvedValue({
+            sellerId: fee.userId,
+            listingPaymentMode: 'PAID',
+            status: ListingStatus.APPROVED_UNPAID,
+            category: { listingExpiryDays: 30 },
+          }),
+          updateMany,
+        },
+      });
+    });
+
+    it('binds checkout to the approved request before notifying the seller', async () => {
+      const bind = jest.fn().mockResolvedValue({ count: 1 });
+      Object.assign(prisma.transaction, { updateMany: bind });
+      provider.createPaymentIntent.mockResolvedValue({
+        provider: fee.provider,
+        providerRef: fee.providerRef,
+        checkoutUrl: 'https://example.com/pay',
+      });
+      await service.createListingFeePaymentIntent({
+        transactionId: fee.id,
+        listingId: fee.listingId,
+        userId: fee.userId,
+        amount: fee.amount,
+        currency: fee.currency,
+      });
+      expect(bind.mock.calls[0][0]).toMatchObject({
+        where: {
+          id: fee.id,
+          providerRef: null,
+          listing: { status: ListingStatus.APPROVED_UNPAID },
+        },
+        data: {
+          providerRef: fee.providerRef,
+          metadata: { checkoutUrl: 'https://example.com/pay' },
+        },
+      });
+      expect(notifications.notifyPaymentRequested).toHaveBeenCalledTimes(1);
+      expect(updateMany).not.toHaveBeenCalled();
+    });
+
+    it('blocks manual completion even for the owner', async () => {
+      prisma.transaction.findFirst.mockResolvedValue({
+        ...fee,
+        listing: { status: ListingStatus.APPROVED_UNPAID },
+      });
+      await expect(
+        service.completeListingFeePaymentForActor(
+          { id: fee.userId, role: 'USER' },
+          fee.id,
+          {},
+        ),
+      ).rejects.toThrow(ForbiddenException);
+      expect(updateMany).not.toHaveBeenCalled();
+    });
+
+    it('publishes once on a matching verified receipt and ignores replay', async () => {
+      await service.handleWebhook(provider.name, {}, {});
+      prisma.transaction.findFirst.mockResolvedValue({
+        ...fee,
+        status: TransactionStatus.SUCCEEDED,
+      });
+      await service.handleWebhook(provider.name, {}, {});
+      expect(updateMany).toHaveBeenCalledTimes(1);
+      const { where, data } = updateMany.mock.calls[0][0];
+      expect(where.status).toBe(ListingStatus.APPROVED_UNPAID);
+      expect(data.status).toBe(ListingStatus.ACTIVE);
+      expect(data.expiresAt.getTime() - data.publishedAt.getTime()).toBe(
+        30 * 86400000,
+      );
+      expect(prisma.transaction.update).toHaveBeenCalledTimes(1);
+      expect(
+        prisma.transaction.update.mock.calls[0][0].data.metadata
+          .verifiedListingPayment,
+      ).toBe(true);
+    });
+
+    it.each([
+      { verified: false },
+      { amount: '24' },
+      { currency: 'USD' },
+      { providerRef: 'other' },
+    ])('refuses an invalid receipt %j', async (change) => {
+      provider.parseWebhook.mockResolvedValue({ ...confirmation, ...change });
+      await expect(
+        service.handleWebhook(provider.name, {}, {}),
+      ).rejects.toThrow(BadRequestException);
+      expect(updateMany).not.toHaveBeenCalled();
+      expect(prisma.transaction.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects late success after withdrawal', async () => {
+      updateMany.mockResolvedValue({ count: 0 });
+      await expect(
+        service.handleWebhook(provider.name, {}, {}),
+      ).rejects.toThrow(BadRequestException);
+      expect(prisma.transaction.update).not.toHaveBeenCalled();
+    });
+
+    it.each(['failed', 'cancelled'])(
+      'keeps %s payments private',
+      async (status) => {
+        provider.parseWebhook.mockResolvedValue({ ...confirmation, status });
+        await service.handleWebhook(provider.name, {}, {});
+        expect(updateMany).not.toHaveBeenCalled();
+        expect(prisma.transaction.update.mock.calls[0][0].data.status).toBe(
+          status.toUpperCase(),
+        );
+      },
+    );
+  });
+
   it('creates boost payment intents through the configured provider', async () => {
     await service.createBoostPaymentIntent({
       transactionId: 'transaction-1',

@@ -5,6 +5,7 @@ describe('MediaService', () => {
   const jpegBuffer = Buffer.from([0xff, 0xd8, 0xff, 0x00]);
   let prisma: {
     mediaAsset: {
+      upsert: jest.Mock;
       create: jest.Mock;
       findUnique: jest.Mock;
       updateMany: jest.Mock;
@@ -22,6 +23,7 @@ describe('MediaService', () => {
   beforeEach(() => {
     prisma = {
       mediaAsset: {
+        upsert: jest.fn().mockImplementation(({ create }) => create),
         create: jest.fn().mockImplementation(({ data }) => ({
           id: 'asset-1',
           uploadedById: data.uploadedById,
@@ -77,6 +79,40 @@ describe('MediaService', () => {
     );
   });
 
+  it('resumes a lost upload response and scopes duplicates by seller, draft and bytes', async () => {
+    const file = { buffer: jpegBuffer, mimetype: 'image/jpeg' };
+    const first = await service.uploadListingImage(
+      'seller',
+      file,
+      undefined,
+      'draft',
+    );
+    prisma.mediaAsset.findUnique.mockResolvedValueOnce(first);
+    const retry = await service.uploadListingImage(
+      'seller',
+      { ...file, originalname: 'copy.jpg' },
+      undefined,
+      'draft',
+    );
+    expect(retry.id).toBe(first.id);
+    expect(prisma.mediaAsset.findUnique).toHaveBeenLastCalledWith(
+      expect.objectContaining({ where: { id: first.id } }),
+    );
+    expect(storage.storeListingImage).toHaveBeenCalledTimes(1);
+    expect(prisma.mediaAsset.upsert).toHaveBeenCalledTimes(1);
+    const others = await Promise.all([
+      service.uploadListingImage('other', file, undefined, 'draft'),
+      service.uploadListingImage('seller', file, undefined, 'draft2'),
+      service.uploadListingImage(
+        'seller',
+        { ...file, buffer: Buffer.concat([jpegBuffer, Buffer.of(1)]) },
+        undefined,
+        'draft',
+      ),
+    ]);
+    expect(new Set([first, ...others].map((asset) => asset.id)).size).toBe(4);
+  });
+
   it('stores a valid advertisement banner image as an owned media asset', async () => {
     await expect(
       service.uploadAdvertisementBannerImage('admin-1', {
@@ -112,6 +148,14 @@ describe('MediaService', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
 
     expect(storage.storeListingImage).not.toHaveBeenCalled();
+  });
+
+  it('accepts an original exactly at the 5 MiB photo boundary', async () => {
+    const buffer = Buffer.alloc(5 * 1024 * 1024);
+    jpegBuffer.copy(buffer);
+    await expect(
+      service.uploadListingImage('seller', { buffer, mimetype: 'image/jpeg' }),
+    ).resolves.toMatchObject({ byteSize: buffer.length });
   });
 
   it('rejects files over the listing image size limit', async () => {

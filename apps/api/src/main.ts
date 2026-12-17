@@ -14,6 +14,9 @@ async function bootstrap() {
   });
   app.use(json({ limit: '6mb' }));
   app.use(urlencoded({ extended: true, limit: '6mb' }));
+  if (process.env.LISTING_IMAGE_UPLOAD_DIR) {
+    app.use('/uploads/listing-images', serveStatic(process.env.LISTING_IMAGE_UPLOAD_DIR));
+  }
   app.use(
     '/uploads',
     serveStatic(process.env.UPLOAD_DIR ?? join(process.cwd(), 'uploads')),

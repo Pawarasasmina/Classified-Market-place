@@ -36,7 +36,9 @@ export const LISTINGS_V1_MAPPING = {
       },
       description: {
         type: 'text',
+        fields: { contains: { type: 'wildcard' } },
       },
+      locationLabel: { type: 'wildcard' },
       categoryId: {
         type: 'keyword',
       },

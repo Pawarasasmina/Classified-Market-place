@@ -25,7 +25,8 @@ export class MediaController {
   @UseGuards(JwtAuthGuard)
   @UseInterceptors(
     FileInterceptor('file', {
-      limits: { fileSize: MAX_LISTING_IMAGE_BYTES, files: 1 },
+      // Busboy fires its limit event at equality. The service validates the exact size.
+      limits: { fileSize: MAX_LISTING_IMAGE_BYTES + 1, files: 1 },
     }),
   )
   uploadListingImage(
@@ -33,7 +34,12 @@ export class MediaController {
     @Body() dto: UploadListingImageDto,
     @UploadedFile() file?: UploadedImageFile,
   ) {
-    return this.mediaService.uploadListingImage(user, file, dto.listingId);
+    return this.mediaService.uploadListingImage(
+      user,
+      file,
+      dto.listingId,
+      dto.uploadKey,
+    );
   }
 
   @Post('advertisement-banners')

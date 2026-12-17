@@ -3,6 +3,7 @@ import { ListingImageMimeType } from './media.constants';
 export const IMAGE_STORAGE_ADAPTER = Symbol('IMAGE_STORAGE_ADAPTER');
 
 export type StoreImageInput = {
+  assetId?: string;
   buffer: Buffer;
   mimeType: ListingImageMimeType;
   originalName?: string;

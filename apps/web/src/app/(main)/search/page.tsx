@@ -4,6 +4,7 @@ import {
   fetchCategories,
   fetchListings,
   fetchListingsStrict,
+  MarketplaceApiError,
 } from "@/lib/marketplace-api";
 import type { AttributeField, MarketplaceCategory } from "@/lib/marketplace";
 
@@ -15,15 +16,6 @@ type SearchPageProps = {
 };
 
 function normalizeSort(sort: string | undefined) {
-  if (!sort) return "newest" as const;
-  if (sort === "newest") return "newest" as const;
-  if (sort === "price_asc") return "price_asc" as const;
-  if (sort === "price_desc") return "price_desc" as const;
-  return "recommended" as const;
-}
-
-function normalizeSortParam(sort: string | undefined) {
-  if (!sort) return undefined;
   if (sort === "newest") return "newest" as const;
   if (sort === "price_asc") return "price_asc" as const;
   if (sort === "price_desc") return "price_desc" as const;
@@ -39,6 +31,7 @@ function readFirst(value: string | string[] | undefined) {
 }
 
 function numberParam(value: string | undefined) {
+  if (!value?.trim()) return undefined;
   const next = Number(value);
   return Number.isFinite(next) ? next : undefined;
 }
@@ -93,51 +86,12 @@ function buildAncestorCategorySlugs(
   return ancestors;
 }
 
-async function loadSearchListings(
-  listingQuery: Parameters<typeof fetchListings>[0],
-  options: {
-    selectedCategorySlug?: string;
-    hasAttributeFilters: boolean;
-    hasQuery: boolean;
-    hasLocation: boolean;
-    hasMinPrice: boolean;
-    hasMaxPrice: boolean;
-  },
-) {
-  const listings = await fetchListings(listingQuery);
-  const isPlainBrowseRequest =
-    !options.selectedCategorySlug &&
-    !options.hasAttributeFilters &&
-    !options.hasQuery &&
-    !options.hasLocation &&
-    !options.hasMinPrice &&
-    !options.hasMaxPrice;
-
-  if (
-    listings.length > 0 ||
-    options.hasAttributeFilters ||
-    options.hasQuery ||
-    options.hasLocation ||
-    options.hasMinPrice ||
-    options.hasMaxPrice ||
-    (!options.selectedCategorySlug && !isPlainBrowseRequest)
-  ) {
-    return listings;
-  }
-
-  try {
-    return await fetchListingsStrict(listingQuery);
-  } catch {
-    return listings;
-  }
-}
-
 export default async function SearchPage(props: SearchPageProps) {
   noStore();
   const searchParams = await props.searchParams;
-  const q = readFirst(searchParams.q) ?? "";
+  const q = readFirst(searchParams.q)?.trim() ?? "";
   const category = readFirst(searchParams.category) ?? "";
-  const location = readFirst(searchParams.location) ?? "";
+  const location = readFirst(searchParams.location)?.trim() ?? "";
   const latitude = numberParam(readFirst(searchParams.lat));
   const longitude = numberParam(readFirst(searchParams.lng));
   const radiusKilometers = numberParam(readFirst(searchParams.radiusKm));
@@ -145,7 +99,6 @@ export default async function SearchPage(props: SearchPageProps) {
   const maxPrice = readFirst(searchParams.maxPrice) ?? "";
   const rawSort = readFirst(searchParams.sort);
   const sort = normalizeSort(rawSort);
-  const querySort = normalizeSortParam(rawSort);
   const customerPreview = readFirst(searchParams.view) === "customer";
 
   const categories = await fetchCategories();
@@ -177,19 +130,40 @@ export default async function SearchPage(props: SearchPageProps) {
     radiusKilometers,
     minPrice: numberParam(minPrice),
     maxPrice: numberParam(maxPrice),
-    sort: querySort,
+    sort,
+    includeAnalytics: false,
+    includeSellerRatings: false,
     take: 12,
   };
 
-  const matchingListings = await loadSearchListings(listingQuery, {
-    selectedCategorySlug: category || undefined,
-    hasAttributeFilters: Object.keys(attributeFilters).length > 0,
-    hasQuery: Boolean(q),
-    hasLocation: Boolean(location),
-    hasMinPrice: Boolean(minPrice),
-    hasMaxPrice: Boolean(maxPrice),
-  });
+  const invalidLocation =
+    (latitude != null && Math.abs(latitude) > 90) ||
+    (longitude != null && Math.abs(longitude) > 180) ||
+    (readFirst(searchParams.radiusKm)?.trim() &&
+      (latitude == null || longitude == null || radiusKilometers == null ||
+        radiusKilometers < 1 || radiusKilometers > 500));
+  const invalidPrice =
+    (minPrice.trim() && (listingQuery.minPrice == null || listingQuery.minPrice < 0)) ||
+    (maxPrice.trim() && (listingQuery.maxPrice == null || listingQuery.maxPrice < 0)) ||
+    (listingQuery.minPrice != null && listingQuery.maxPrice != null &&
+      listingQuery.minPrice > listingQuery.maxPrice);
+  const filterError = invalidLocation
+    ? "Choose a valid map pin and a radius between 1 and 500 km, or clear the location."
+    : invalidPrice
+      ? "Enter non-negative prices with the minimum at or below the maximum."
+      : undefined;
+  // An empty result is final. Only retry in the browser after an API outage.
+  let recoverListings = false;
+  const matchingListings = filterError
+    ? []
+    : await fetchListingsStrict(listingQuery).catch((error: unknown) => {
+        if (!(error instanceof MarketplaceApiError) || error.status < 500) throw error;
+        recoverListings = true;
+        return [];
+      });
   const shouldShowRelated =
+    !recoverListings &&
+    !filterError &&
     matchingListings.length === 0 &&
     selectedCategory &&
     !Object.keys(attributeFilters).length &&
@@ -209,21 +183,10 @@ export default async function SearchPage(props: SearchPageProps) {
   if (shouldShowRelated) {
     for (const ancestorSlug of ancestorCategorySlugs) {
       const ancestorCategory = findSelectedCategory(categories, ancestorSlug);
-      const ancestorListings = await loadSearchListings(
-        {
-          ...listingQuery,
-          categorySlug: ancestorSlug,
-          take: 12,
-        },
-        {
-          selectedCategorySlug: ancestorSlug,
-          hasAttributeFilters: Object.keys(attributeFilters).length > 0,
-          hasQuery: Boolean(q),
-          hasLocation: Boolean(location),
-          hasMinPrice: Boolean(minPrice),
-          hasMaxPrice: Boolean(maxPrice),
-        },
-      );
+      const ancestorListings = await fetchListings({
+        ...listingQuery,
+        categorySlug: ancestorSlug,
+      });
 
       if (ancestorListings.length) {
         relatedListings = ancestorListings;
@@ -241,6 +204,8 @@ export default async function SearchPage(props: SearchPageProps) {
 
   return (
     <SearchPageClient
+      filterError={filterError}
+      recoverListings={recoverListings}
       apiBaseUrl={process.env.MARKETPLACE_API_URL ?? "http://127.0.0.1:3001"}
       categories={categories}
       listings={listings}

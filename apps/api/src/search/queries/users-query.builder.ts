@@ -1,15 +1,13 @@
-import type {
-  QueryDslQueryContainer,
-  SearchRequest,
-  SortCombinations,
-} from '@elastic/elasticsearch/lib/api/types';
+import type { estypes } from '@elastic/elasticsearch';
 import { USERS_CURRENT_ALIAS } from '../constants/elasticsearch-indices.constants';
 import { SearchUsersDto, SearchUsersSortBy } from '../dto/search-users.dto';
 
 const DEFAULT_PAGE = 1;
 const DEFAULT_LIMIT = 20;
 
-export function buildUsersSearchQuery(dto: SearchUsersDto): SearchRequest {
+export function buildUsersSearchQuery(
+  dto: SearchUsersDto,
+): estypes.SearchRequest {
   const page = dto.page ?? DEFAULT_PAGE;
   const limit = dto.limit ?? DEFAULT_LIMIT;
   const from = (page - 1) * limit;
@@ -23,7 +21,7 @@ export function buildUsersSearchQuery(dto: SearchUsersDto): SearchRequest {
   };
 }
 
-function buildBoolQuery(dto: SearchUsersDto): QueryDslQueryContainer {
+function buildBoolQuery(dto: SearchUsersDto): estypes.QueryDslQueryContainer {
   return {
     bool: {
       must: [buildKeywordQuery(dto.q)],
@@ -32,7 +30,9 @@ function buildBoolQuery(dto: SearchUsersDto): QueryDslQueryContainer {
   };
 }
 
-function buildKeywordQuery(q: string | undefined): QueryDslQueryContainer {
+function buildKeywordQuery(
+  q: string | undefined,
+): estypes.QueryDslQueryContainer {
   const query = q?.trim();
 
   if (!query) {
@@ -51,8 +51,8 @@ function buildKeywordQuery(q: string | undefined): QueryDslQueryContainer {
   };
 }
 
-function buildFilters(dto: SearchUsersDto): QueryDslQueryContainer[] {
-  const filters: QueryDslQueryContainer[] = [];
+function buildFilters(dto: SearchUsersDto): estypes.QueryDslQueryContainer[] {
+  const filters: estypes.QueryDslQueryContainer[] = [];
 
   addTermFilter(filters, 'role', dto.role);
   addTermFilter(filters, 'accountType', dto.accountType);
@@ -87,7 +87,7 @@ function buildFilters(dto: SearchUsersDto): QueryDslQueryContainer[] {
 }
 
 function addTermFilter(
-  filters: QueryDslQueryContainer[],
+  filters: estypes.QueryDslQueryContainer[],
   field: string,
   value: boolean | number | string | undefined,
 ) {
@@ -105,7 +105,7 @@ function addTermFilter(
 function buildMinimumRange(
   field: string,
   minimum: number | undefined,
-): QueryDslQueryContainer | undefined {
+): estypes.QueryDslQueryContainer | undefined {
   if (minimum === undefined) {
     return undefined;
   }
@@ -121,7 +121,7 @@ function buildMinimumRange(
 
 function buildLocationRadiusFilter(
   dto: SearchUsersDto,
-): QueryDslQueryContainer | undefined {
+): estypes.QueryDslQueryContainer | undefined {
   if (
     dto.lat === undefined ||
     dto.lon === undefined ||
@@ -141,7 +141,7 @@ function buildLocationRadiusFilter(
   };
 }
 
-function buildUsersSort(dto: SearchUsersDto): SortCombinations[] {
+function buildUsersSort(dto: SearchUsersDto): estypes.SortCombinations[] {
   switch (dto.sortBy ?? SearchUsersSortBy.RELEVANCE) {
     case SearchUsersSortBy.NEWEST:
       return [{ createdAt: 'desc' }];
@@ -180,7 +180,7 @@ function buildUsersSort(dto: SearchUsersDto): SortCombinations[] {
   }
 }
 
-function buildRelevanceSort(): SortCombinations[] {
+function buildRelevanceSort(): estypes.SortCombinations[] {
   return [
     { _score: { order: 'desc' } },
     { businessVerified: 'desc' },

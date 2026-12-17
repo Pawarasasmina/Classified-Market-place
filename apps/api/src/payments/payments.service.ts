@@ -17,6 +17,7 @@ import {
 import type { Transaction } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { ListingsIndexer } from '../search/indexers/listings.indexer';
 import { PAYMENT_PROVIDER } from './payment-provider';
 import type {
   PaymentIntent,
@@ -117,6 +118,7 @@ export class PaymentsService {
     @Inject(PAYMENT_PROVIDER)
     private readonly paymentProvider: PaymentProvider,
     private readonly notifications?: NotificationsService,
+    private readonly listingsIndexer?: ListingsIndexer,
   ) {}
 
   get providerName() {
@@ -185,6 +187,42 @@ export class PaymentsService {
         amount: input.amount.toFixed(2),
       })
       .then(async (paymentIntent) => {
+        if (
+          paymentIntent.provider !== this.providerName ||
+          !paymentIntent.providerRef ||
+          this.providerName === 'dev'
+        ) {
+          throw new BadRequestException(
+            'A configured gateway is required for listing fees',
+          );
+        }
+        const bound = await this.prisma.transaction.updateMany({
+          where: {
+            id: input.transactionId,
+            listingId: input.listingId,
+            userId: input.userId,
+            type: TransactionType.LISTING_FEE,
+            status: TransactionStatus.PENDING,
+            amount: input.amount,
+            currency: input.currency,
+            providerRef: null,
+            listing: { status: ListingStatus.APPROVED_UNPAID },
+          },
+          data: {
+            provider: paymentIntent.provider,
+            providerRef: paymentIntent.providerRef,
+            metadata: mergeMetadata(
+              (input.metadata ?? {}) as Prisma.JsonObject,
+              {
+                checkoutUrl: paymentIntent.checkoutUrl ?? null,
+              },
+            ),
+          },
+        });
+        if (!bound.count)
+          throw new BadRequestException(
+            'Listing fee request is no longer available',
+          );
         try {
           await this.notifications?.notifyPaymentRequested({
             userId: input.userId,
@@ -337,9 +375,9 @@ export class PaymentsService {
       );
     }
 
-    return this.completeListingFeeTransaction(transaction, {
-      providerRef: input.providerRef,
-    });
+    throw new ForbiddenException(
+      'Only a verified gateway confirmation can complete a listing fee',
+    );
   }
 
   async completeWalletTopUpPaymentForActor(
@@ -426,9 +464,8 @@ export class PaymentsService {
     }
 
     if (transaction.type === TransactionType.LISTING_FEE) {
-      return this.completeListingFeeTransaction(transaction, {
-        providerRef: event.providerRef,
-      });
+      this.assertListingConfirmation(transaction, event);
+      return this.completeListingFeeTransaction(transaction);
     }
 
     if (transaction.type === TransactionType.WALLET_TOP_UP) {
@@ -483,6 +520,9 @@ export class PaymentsService {
       throw new NotFoundException('Transaction not found');
     }
 
+    if (transaction.type === TransactionType.LISTING_FEE) {
+      this.assertListingConfirmation(transaction, event);
+    }
     const status = this.getTerminalTransactionStatus(event);
 
     if (transaction.status === status) {
@@ -494,7 +534,12 @@ export class PaymentsService {
     }
 
     const updatedTransaction = await this.prisma.transaction.update({
-      where: { id: transaction.id },
+      where: {
+        id: transaction.id,
+        ...(transaction.type === TransactionType.LISTING_FEE
+          ? { status: transaction.status }
+          : {}),
+      },
       data: {
         status,
         metadata: mergeMetadata(transaction.metadata, {
@@ -649,54 +694,112 @@ export class PaymentsService {
     return updatedBoost;
   }
 
-  private async completeListingFeeTransaction(
-    transaction: Transaction & {
-      listing?: {
-        id: string;
-        title: string;
-        status: ListingStatus;
-        sellerId: string;
-      } | null;
-    },
-    input: { providerRef?: string },
+  // A14 sets verified only after server-side signature and provider checks.
+  private assertListingConfirmation(
+    transaction: Transaction,
+    event: PaymentWebhookEvent,
   ) {
-    if (transaction.status === TransactionStatus.SUCCEEDED) {
-      throw new BadRequestException('Listing payment has already succeeded');
+    if (
+      this.providerName === 'dev' ||
+      event.verified !== true ||
+      event.provider !== this.providerName ||
+      !event.providerRef ||
+      transaction.provider !== event.provider ||
+      transaction.providerRef !== event.providerRef ||
+      !event.amount ||
+      !/^\d+(\.\d{1,2})?$/.test(event.amount) ||
+      !transaction.amount.equals(event.amount) ||
+      transaction.currency !== event.currency
+    ) {
+      throw new BadRequestException(
+        'Listing fee confirmation is not verified or does not match the request',
+      );
     }
+  }
 
-    if (transaction.status !== TransactionStatus.PENDING) {
+  private async completeListingFeeTransaction(transaction: Transaction) {
+    if (transaction.status === TransactionStatus.SUCCEEDED) return transaction;
+    if (
+      transaction.status !== TransactionStatus.PENDING ||
+      !transaction.listingId
+    ) {
       throw new BadRequestException('Listing payment is not pending');
     }
-
-    const now = new Date();
-    const updatedTransaction = await this.prisma.transaction.update({
-      where: { id: transaction.id },
-      data: {
-        status: TransactionStatus.SUCCEEDED,
-        providerRef: input.providerRef ?? transaction.providerRef,
-        metadata: mergeMetadata(transaction.metadata, {
-          paidAt: now.toISOString(),
-        }),
-      },
-      include: {
-        listing: {
-          select: {
-            id: true,
-            title: true,
-            status: true,
-            sellerId: true,
-          },
+    const listingId = transaction.listingId;
+    const result = await this.prisma.$transaction(async (tx) => {
+      const listing = await tx.listing.findUnique({
+        where: { id: listingId },
+        include: { category: true },
+      });
+      if (
+        !listing ||
+        listing.sellerId !== transaction.userId ||
+        listing.listingPaymentMode !== 'PAID'
+      ) {
+        throw new BadRequestException(
+          'Listing fee owner or listing does not match',
+        );
+      }
+      const now = new Date();
+      const expiresAt = new Date(
+        now.getTime() + listing.category.listingExpiryDays * 86400000,
+      );
+      const claimed = await tx.listing.updateMany({
+        where: {
+          id: listingId,
+          status: ListingStatus.APPROVED_UNPAID,
+          sellerId: transaction.userId,
+          listingPaymentMode: 'PAID',
+          seller: { sellerProfile: { status: 'APPROVED' } },
         },
-      },
+        data: { status: ListingStatus.ACTIVE, publishedAt: now, expiresAt },
+      });
+      if (!claimed.count) {
+        const prior = await tx.transaction.findUnique({
+          where: { id: transaction.id },
+        });
+        if (prior?.status === TransactionStatus.SUCCEEDED) return null;
+        throw new BadRequestException(
+          'Listing is no longer approved for payment',
+        );
+      }
+      return tx.transaction.update({
+        where: {
+          id: transaction.id,
+          status: TransactionStatus.PENDING,
+          updatedAt: transaction.updatedAt,
+        },
+        data: {
+          status: TransactionStatus.SUCCEEDED,
+          metadata: mergeMetadata(transaction.metadata, {
+            paidAt: now.toISOString(),
+            verifiedListingPayment: true,
+          }),
+        },
+      });
     });
-
-    await this.notifyTransactionStatusChanged({
-      ...transaction,
-      status: TransactionStatus.SUCCEEDED,
-      providerRef: input.providerRef ?? transaction.providerRef,
-    });
-
-    return updatedTransaction;
+    if (!result)
+      return this.prisma.transaction.findUnique({
+        where: { id: transaction.id },
+      });
+    if (this.listingsIndexer) {
+      try {
+        const listing = await this.prisma.listing.findUnique({
+          where: { id: listingId, status: ListingStatus.ACTIVE },
+          include: {
+            seller: { select: { displayName: true } },
+            category: true,
+            images: true,
+            boosts: true,
+          },
+        });
+        if (listing) await this.listingsIndexer.indexListing(listing);
+      } catch {
+        this.logger.warn('Could not index paid listing ' + listingId);
+      }
+    }
+    await this.notifyTransactionStatusChanged(result);
+    return result;
   }
 
   private async completeWalletTopUpTransaction(

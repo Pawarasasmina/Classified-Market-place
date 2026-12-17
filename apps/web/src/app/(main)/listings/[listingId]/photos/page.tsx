@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ListingGallery } from "@/components/marketplace/listing-gallery";
 import { notFound } from "next/navigation";
 import { getListingMedia } from "@/lib/listing-media";
 import { fetchListing } from "@/lib/marketplace-api";
@@ -121,26 +122,7 @@ export default async function ListingPhotosPage(props: ListingPhotosPageProps) {
         </div>
       </header>
 
-      <section className="listing-photos-grid" aria-label="All listing photos">
-        {gallery.map((src, index) => (
-          <figure
-            key={`${src}-${index}`}
-            className={index === 0 ? "listing-photo listing-photo-featured" : "listing-photo"}
-          >
-            <img
-              src={src}
-              alt={
-                index === 0
-                  ? media.alt
-                  : `${listing.title} photo ${index + 1}`
-              }
-            />
-            <figcaption>
-              {index + 1} / {gallery.length}
-            </figcaption>
-          </figure>
-        ))}
-      </section>
+      <ListingGallery gallery={gallery} title={listing.title} coverAlt={media.alt} />
     </div>
   );
 }

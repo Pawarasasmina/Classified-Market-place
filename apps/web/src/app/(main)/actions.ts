@@ -66,6 +66,7 @@ import {
   switchToSeller,
   updateSellerFormDefinition,
   uploadAdvertisementBannerImage,
+  uploadListingPhoto,
   upsertSellerBadgeType,
   upsertSellerPrivilegeQuota,
   upsertSellerPrivilegeTier,
@@ -690,6 +691,17 @@ function getActionMessage(error: unknown, fallback: string) {
 }
 
 
+export async function uploadListingPhotoAction(file: File, uploadKey: string, owner: string) {
+  const { user, accessToken } = await requireSessionContext("/sell");
+  if (user.id !== owner) return { error: "Sign in as the original seller to resume." };
+  try {
+    const { id, url } = await uploadListingPhoto(accessToken, file, uploadKey);
+    return { id, url };
+  } catch (error) {
+    return { error: getActionMessage(error, "Photo upload interrupted.") };
+  }
+}
+
 function parseImages(formData: FormData, title: string) {
   const imageValues = formData.getAll("image");
 
@@ -700,12 +712,15 @@ function parseImages(formData: FormData, title: string) {
   }
 
   return imageValues
-    .flatMap((value) => {
+    .flatMap<{ url?: string; assetId?: string; altText: string }>((value) => {
       if (typeof value !== "string" || !value.trim()) {
         return [];
       }
 
       const trimmed = value.trim();
+      if (trimmed.startsWith("asset:")) {
+        return [{ assetId: trimmed.slice(6), altText: title }];
+      }
 
       try {
         const photo = JSON.parse(trimmed) as { dataUrl?: unknown };
@@ -719,7 +734,6 @@ function parseImages(formData: FormData, title: string) {
 
       return [{ url: trimmed, altText: title }];
     })
-    .slice(0, 20)
     .map((image, index) => ({
       ...image,
       isPrimary: index === 0,
@@ -1190,7 +1204,7 @@ export async function createListingAction(
     };
   }
 
-  redirect(redirectPath);
+  return { redirectTo: redirectPath };
 }
 
 export async function saveListingDraftAction(
@@ -1296,7 +1310,7 @@ export async function updateListingAction(
 
   revalidatePath("/my-listings");
   revalidatePath(`/listings/${parsed.data.listingId}`);
-  redirect("/my-listings");
+  return { redirectTo: "/my-listings" };
 }
 
 export async function deleteListingAction(formData: FormData) {
@@ -2022,6 +2036,9 @@ export async function moderateListingAction(formData: FormData) {
   revalidatePath("/admin");
   revalidatePath("/admin/listings");
   revalidatePath(`/listings/${listingId}`);
+  revalidatePath("/my-listings");
+  revalidatePath("/search");
+  revalidatePath("/");
   revalidatePath(returnTo);
   redirect(withQueryParam(returnTo, { moderation: "updated" }));
 }

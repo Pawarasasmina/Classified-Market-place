@@ -2,7 +2,7 @@
 
 Sprint 7 adds the Elasticsearch foundation for marketplace search. This package currently includes the Elasticsearch client factory, index and alias constants, production-ready mappings, command-line scripts for creating versioned indices and stable aliases, read-only search endpoints, the reusable listings indexing foundation, and listing lifecycle synchronization.
 
-Reindex jobs remain future work.
+B06 includes bulk backfills, PostgreSQL comparison and a guarded alias switch. See [B06 live validation](../../../../docs/B06_Elasticsearch.md) for the rehearsal and rollback procedure. With MARKETPLACE_ELASTICSEARCH_ENABLED=true, the sorted public listings route uses Elasticsearch for candidates and PostgreSQL for visibility, card data and ranking. See the linked guide for local startup and fallback behaviour.
 
 ## Local Setup
 
@@ -42,7 +42,7 @@ Key search architecture files:
 - `mappings/users-v1.mapping.ts`: `users_v1` mapping definition.
 - `queries/`: Elasticsearch query builders.
 - `indexers/`: reusable document indexing foundations.
-- `jobs/`: future bulk reindex jobs.
+- `jobs/` reads public records in batches for backfill and verification.
 - `dto/`: request validation DTOs.
 - `scripts/create-indices.ts`: idempotent versioned index creation script.
 - `scripts/create-aliases.ts`: idempotent alias creation script.
@@ -56,8 +56,8 @@ The `search/` folder is organized for Sprint 7 search work.
 - `constants`: centralized index and alias names.
 - `scripts`: local/staging setup scripts for indices and aliases.
 - `queries`: Elasticsearch query builders for listings and users.
-- `indexers`: reusable document indexing foundations for listings, with future users indexing work.
-- `jobs`: future bulk reindex jobs.
+- `indexers` maps public listings and users.
+- `jobs` handles backfills and verification.
 - `dto`: request validation DTOs for search and autocomplete.
 - `docs`: architecture and review documentation.
 
@@ -242,7 +242,7 @@ Privacy notes:
 
 - `users_v1` indexes only approved public profile and seller discovery fields.
 - Password hashes, refresh tokens, OTP values, private/admin notes, KYC document URLs, passport or ID numbers, bank/payment details, full private addresses, email, and phone are not mapped.
-- Verification booleans such as `phoneVerified` and `emailVerified` are mapped instead of the private contact values.
+- Reserved mapping fields do not imply that data is emitted. B06 excludes contact verification, KYC fields, login times, private forms and request metadata from indexed documents.
 - `profileImageUrl` is stored as a `keyword` with `index: false`.
 
 ## Index And Alias Constants
@@ -358,9 +358,9 @@ Use bulk reindexing:
 - after index recreation
 - when existing PostgreSQL data needs to be restored into Elasticsearch
 
-The jobs use the existing `ListingsIndexer` and `UsersIndexer`, so document mapping stays centralized. Records are read from PostgreSQL in batches of 500 to avoid loading the full database into memory. A single record failure is logged and does not stop the rest of the job.
+The jobs use the existing `ListingsIndexer` and `UsersIndexer`, so document mapping stays centralized. Records are read from PostgreSQL in batches of 500 to avoid loading the full database into memory. Mapping errors and rejected bulk items fail the run.
 
-Listings reindexing indexes ACTIVE listings and skips non-searchable listing statuses. Users reindexing indexes active user accounts and skips deactivated users. PostgreSQL remains the source of truth; Elasticsearch is rebuilt as a searchable projection.
+Backfills use the public listing predicate, including expiry and settlement checks, and active USER accounts. An in-place backfill only writes eligible documents. Rebuild into a fresh pair to remove stale records and verify counts and contents before switching.
 
 Check counts in Kibana after completion:
 

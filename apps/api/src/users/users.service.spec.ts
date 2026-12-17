@@ -42,12 +42,40 @@ describe('UsersService', () => {
         })),
       },
     };
+    Object.assign(prisma, {
+      listing: { count: jest.fn().mockResolvedValue(0) },
+      conversationParticipant: { count: jest.fn().mockResolvedValue(0) },
+      message: { count: jest.fn().mockResolvedValue(0) },
+    });
     notifications = {
       notifySellerAccountDecision: jest.fn().mockResolvedValue({
         id: 'notification-1',
       }),
     };
     service = new UsersService(prisma as never, notifications as never);
+  });
+
+  it('restricts profile listings to public ads with valid expiry and payment', async () => {
+    await service.getProfile(baseUser.id);
+    const where =
+      prisma.user.findUnique.mock.calls[0][0].include.listings.where;
+    expect(where.status).toBe('ACTIVE');
+    expect(where.AND).toEqual([
+      { OR: [{ expiresAt: null }, { expiresAt: { gt: expect.any(Date) } }] },
+      {
+        OR: [
+          { listingPaymentMode: 'FREE' },
+          {
+            transactions: {
+              some: expect.objectContaining({
+                type: 'LISTING_FEE',
+                status: 'SUCCEEDED',
+              }),
+            },
+          },
+        ],
+      },
+    ]);
   });
 
   it('notifies a seller when an admin approves their account tier', async () => {

@@ -5,6 +5,7 @@ import {
   Logger,
   NotFoundException,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import {
   BoostPlacement,
@@ -24,6 +25,7 @@ import { MediaService } from '../media/media.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PaymentsService } from '../payments/payments.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { MarketplaceSearch } from '../search/marketplace-search';
 import { ListingsIndexer } from '../search/indexers/listings.indexer';
 import { SellerProfilesService } from '../seller-profiles/seller-profiles.service';
 import { CompleteListingPaymentDto } from './dto/complete-listing-payment.dto';
@@ -41,6 +43,7 @@ import { SaveListingDraftDto } from './dto/save-listing-draft.dto';
 import { UpdateListingDto } from './dto/update-listing.dto';
 import { UpdateListingPriorityOverrideDto } from './dto/update-listing-priority-override.dto';
 import { UpdatePriorityRuleDto } from './dto/update-priority-rule.dto';
+import { publicListingWhere, settledListingFee } from './listing-visibility';
 import { defaultListings, demoSellers } from './listings.seed';
 
 type BcryptModule = {
@@ -185,8 +188,20 @@ const rankedListingInclude = {
   },
 } satisfies Prisma.ListingInclude;
 
+// Search cards never need seller application answers, credentials or category schemas.
+const searchCardInclude = {
+  ...rankedListingInclude,
+  category: { select: { id:true, name:true, slug:true, parentId:true } },
+  seller: { select: {
+    id:true, displayName:true, createdAt:true, avatarUrl:true,
+    emailVerified:true, phoneVerified:true, reputationScore:true, sellerPriorityTier:true,
+    sellerProfile:{ select:{ verifiedSellerStatus:true,
+      badgeAssignments:safeSellerSelect.sellerProfile.include.badgeAssignments } },
+  } },
+} satisfies Prisma.ListingInclude;
+
 type RankedListingWithIncludes = Prisma.ListingGetPayload<{
-  include: typeof rankedListingInclude;
+  include: typeof searchCardInclude;
 }>;
 
 type PriorityRuleWeights = {
@@ -237,6 +252,7 @@ type ListingEngagementStats = {
 
 type ListingSupplementalOptions = {
   includeAnalytics?: boolean;
+  includeSellerRatings?: boolean;
 };
 
 const priorityRuleInclude = {
@@ -363,6 +379,8 @@ function hasModeratedListingChanges(dto: UpdateListingDto) {
     dto.price,
     dto.currency,
     dto.location,
+    dto.latitude,
+    dto.longitude,
     dto.categorySlug,
     dto.attributes,
     dto.images,
@@ -610,7 +628,7 @@ function filterListingsByCoordinateRadius<
         query.centerLongitude!,
         listing.latitude,
         listing.longitude,
-      ) <= query.radiusKilometers!
+      ) <= query.radiusKilometers! + 1e-9 // Allow sub-millimetre rounding at the boundary.
     );
   });
 }
@@ -711,7 +729,7 @@ function getBoostPlacementPriority(query: QueryListingsDto) {
 }
 
 function getPlacementBonus(
-  listing: ListingWithIncludes,
+  listing: RankedListingWithIncludes,
   placements: BoostPlacement[],
 ) {
   const listingPlacements = new Set(
@@ -724,7 +742,7 @@ function getPlacementBonus(
   return index === -1 ? 0 : placements.length - index;
 }
 
-function getSellerPriorityTarget(listing: ListingWithIncludes) {
+function getSellerPriorityTarget(listing: RankedListingWithIncludes) {
   if (!listing.seller) {
     return undefined;
   }
@@ -750,7 +768,7 @@ function getSellerPriorityTarget(listing: ListingWithIncludes) {
   return undefined;
 }
 
-function getSellerReputationScore(listing: ListingWithIncludes) {
+function getSellerReputationScore(listing: RankedListingWithIncludes) {
   return listing.seller?.reputationScore ?? 0;
 }
 
@@ -767,7 +785,7 @@ function getSellerPriorityLabel(target: ListingPriorityRuleTarget) {
 }
 
 function getAdminPriorityOverrideScore(
-  listing: ListingWithIncludes,
+  listing: RankedListingWithIncludes,
   now: Date,
   rules: PriorityRuleWeights,
 ) {
@@ -799,8 +817,8 @@ function getAdminPriorityOverrideScore(
 }
 
 function compareListingsByQuerySort(
-  first: ListingWithIncludes,
-  second: ListingWithIncludes,
+  first: RankedListingWithIncludes,
+  second: RankedListingWithIncludes,
   query: QueryListingsDto,
 ) {
   if (query.sort === 'price_asc' || query.sort === 'price_desc') {
@@ -883,6 +901,7 @@ export class ListingsService implements OnModuleInit {
     private readonly paymentsService?: PaymentsService,
     private readonly sellerProfilesService?: SellerProfilesService,
     private readonly listingsIndexer?: ListingsIndexer,
+    @Optional() private readonly marketplaceSearch?: MarketplaceSearch,
   ) {}
 
   private async synchronizeListingSearchProjection(
@@ -968,7 +987,9 @@ export class ListingsService implements OnModuleInit {
     }
 
     this.lastListingExpirySweepAt = now;
-    this.listingExpirySweepPromise = this.expireAndUnindexListings(new Date(now))
+    this.listingExpirySweepPromise = this.expireAndUnindexListings(
+      new Date(now),
+    )
       .catch((error) => {
         this.lastListingExpirySweepAt = 0;
         throw error;
@@ -983,15 +1004,17 @@ export class ListingsService implements OnModuleInit {
   private async expireAndUnindexListings(now: Date) {
     // Only remove rows actually expired by this sweep, even if a seller renewed one.
     const expired = await this.prisma.listing.updateManyAndReturn({
-      where: { status: ListingStatus.ACTIVE, expiresAt: { lt: now } },
+      where: { status: ListingStatus.ACTIVE, expiresAt: { lte: now } },
       data: { status: ListingStatus.EXPIRED },
       select: { id: true },
     });
     for (let i = 0; i < expired.length; i += 10) {
       await Promise.all(
-        expired.slice(i, i + 10).map(({ id }) =>
-          this.deleteListingSearchProjection(id, 'expiration'),
-        ),
+        expired
+          .slice(i, i + 10)
+          .map(({ id }) =>
+            this.deleteListingSearchProjection(id, 'expiration'),
+          ),
       );
     }
   }
@@ -1516,6 +1539,15 @@ export class ListingsService implements OnModuleInit {
           createListingDto.listingPaymentMode,
           quotaPolicy,
         );
+    if (
+      isAdmin &&
+      (paymentMode === ListingPaymentMode.PAID ||
+        createListingDto.status === ListingStatus.APPROVED_UNPAID)
+    ) {
+      throw new BadRequestException(
+        'Submit paid listings through seller review',
+      );
+    }
     const status = isAdmin
       ? (createListingDto.status ?? ListingStatus.ACTIVE)
       : ListingStatus.PENDING;
@@ -1580,7 +1612,7 @@ export class ListingsService implements OnModuleInit {
 
     if (matchingDraft) {
       const updatedDraft = await this.prisma.listing.update({
-        where: { id: matchingDraft.id },
+        where: { id: matchingDraft.id, status: ListingStatus.DRAFT },
         data: {
           ...listingData,
           images: {
@@ -1602,17 +1634,11 @@ export class ListingsService implements OnModuleInit {
       return this.attachSellerRatingSummary(updatedDraft);
     }
 
-    const listing =
-      paymentMode === ListingPaymentMode.PAID && !isAdmin
-        ? await this.createPaidListingWithFeeTransaction({
-            user,
-            listingData,
-            policy: quotaPolicy,
-          })
-        : await this.prisma.listing.create({
-            data: listingData,
-            include: listingInclude,
-          });
+    // Submission records the A05 decision. Only approval may request a fee.
+    const listing = await this.prisma.listing.create({
+      data: listingData,
+      include: listingInclude,
+    });
 
     await this.attachPreparedImagesToListing(listing.id, images);
     await this.synchronizeListingSearchProjection(listing, 'create');
@@ -1736,6 +1762,14 @@ export class ListingsService implements OnModuleInit {
 
         await this.validateListingSubmission(category, attributes);
 
+        if (
+          existing?.listingPaymentMode === ListingPaymentMode.PAID &&
+          existing.status !== ListingStatus.ACTIVE
+        ) {
+          throw new BadRequestException(
+            'Paid listings must go through moderation',
+          );
+        }
         const lifecycle = this.getLifecycleDataForStatus(
           ListingStatus.ACTIVE,
           category,
@@ -1938,7 +1972,7 @@ export class ListingsService implements OnModuleInit {
 
     if (existing) {
       const updatedDraft = await this.prisma.listing.update({
-        where: { id: existing.id },
+        where: { id: existing.id, status: ListingStatus.DRAFT },
         data: {
           ...baseData,
           images:
@@ -2083,7 +2117,6 @@ export class ListingsService implements OnModuleInit {
       createListingDto.images,
       listing.images ?? [],
     );
-    const status = isAdmin ? ListingStatus.ACTIVE : ListingStatus.PENDING;
     const paymentMode = isAdmin
       ? (createListingDto.listingPaymentMode ?? listing.listingPaymentMode)
       : await this.resolveListingPaymentMode(
@@ -2092,6 +2125,10 @@ export class ListingsService implements OnModuleInit {
           quotaPolicy,
         );
 
+    const status =
+      isAdmin && paymentMode === ListingPaymentMode.FREE
+        ? ListingStatus.ACTIVE
+        : ListingStatus.PENDING;
     const updateData: Prisma.ListingUpdateArgs['data'] = {
       title: createListingDto.title,
       description: createListingDto.description,
@@ -2110,28 +2147,11 @@ export class ListingsService implements OnModuleInit {
         create: images?.map((image) => this.toListingImageCreate(image)) ?? [],
       },
     };
-    const updatedDraft =
-      paymentMode === ListingPaymentMode.PAID && !isAdmin
-        ? await this.prisma.$transaction(async (tx) => {
-            const draft = await tx.listing.update({
-              where: { id },
-              data: updateData,
-              include: listingInclude,
-            });
-
-            await this.ensurePaidListingFeeCollected(tx, {
-              userId: user.id,
-              listingId: draft.id,
-              policy: quotaPolicy,
-            });
-
-            return draft;
-          })
-        : await this.prisma.listing.update({
-            where: { id },
-            data: updateData,
-            include: listingInclude,
-          });
+    const updatedDraft = await this.prisma.listing.update({
+      where: { id, status: ListingStatus.DRAFT },
+      data: updateData,
+      include: listingInclude,
+    });
 
     await this.attachPreparedImagesToListing(updatedDraft.id, images);
     await this.synchronizeListingSearchProjection(
@@ -2143,17 +2163,40 @@ export class ListingsService implements OnModuleInit {
     return this.attachSellerRatingSummary(updatedDraft);
   }
 
-  async findAll(query: QueryListingsDto, includeHidden = false) {
-    await this.expireDueListings();
-    const categorySlugs = query.categorySlug
-      ? await this.getCategorySlugScope(query.categorySlug)
-      : undefined;
+  async findAll(
+    query: QueryListingsDto,
+    includeHidden = false,
+    reportSource?: (source: string) => void,
+    useIndex = true,
+  ) {
+    if (query.radiusKilometers != null && !hasCoordinateRadiusFilter(query)) {
+      throw new BadRequestException(
+        'A radius requires both center coordinates',
+      );
+    }
+    const scope = query.categorySlug
+      ? this.getCategorySlugScope(query.categorySlug)
+      : Promise.resolve(undefined);
+    const [categorySlugs, priorityRules, candidates] = await Promise.all([
+      scope,
+      this.getActivePriorityRuleWeights(),
+      useIndex && !includeHidden && query.sort && this.marketplaceSearch
+        ? scope.then((categories) =>
+            this.marketplaceSearch!.candidates(query, categories),
+          )
+        : undefined,
+      this.expireDueListings(),
+    ]);
+    reportSource?.(candidates ? 'elasticsearch' : 'postgresql');
     const attributeFilters = parseAttributeFilterPayload(
       query.attributeFilters,
     );
     const hasAttributeFilters = Object.keys(attributeFilters).length > 0;
     const hasCoordinateRadius = hasCoordinateRadiusFilter(query);
-    const includeAnalytics = query.includeAnalytics !== false;
+    const supplements = {
+      includeAnalytics: query.includeAnalytics !== false,
+      includeSellerRatings: query.includeSellerRatings !== false,
+    };
     const now = new Date();
     const take = query.take ?? 25;
     const where: Prisma.ListingWhereInput = {
@@ -2161,7 +2204,7 @@ export class ListingsService implements OnModuleInit {
         ? query.status
           ? { status: query.status }
           : {}
-        : { status: ListingStatus.ACTIVE }),
+        : publicListingWhere(now)),
       ...(query.sellerId ? { sellerId: query.sellerId } : {}),
       ...(categorySlugs
         ? {
@@ -2190,27 +2233,32 @@ export class ListingsService implements OnModuleInit {
             },
           }
         : {}),
-      ...(query.search
-        ? {
-            OR: [
-              {
-                title: { contains: query.search, mode: 'insensitive' as const },
-              },
-              {
-                description: {
-                  contains: query.search,
-                  mode: 'insensitive' as const,
+      ...(candidates
+        ? { id: { in: [...candidates.keys()] } }
+        : query.search
+          ? {
+              OR: [
+                {
+                  title: {
+                    contains: query.search,
+                    mode: 'insensitive' as const,
+                  },
                 },
-              },
-              {
-                location: {
-                  contains: query.search,
-                  mode: 'insensitive' as const,
+                {
+                  description: {
+                    contains: query.search,
+                    mode: 'insensitive' as const,
+                  },
                 },
-              },
-            ],
-          }
-        : {}),
+                {
+                  location: {
+                    contains: query.search,
+                    mode: 'insensitive' as const,
+                  },
+                },
+              ],
+            }
+          : {}),
       ...(hasCoordinateRadius
         ? {
             latitude: { not: null },
@@ -2227,15 +2275,11 @@ export class ListingsService implements OnModuleInit {
           : { createdAt: 'desc' };
 
     if (includeHidden) {
-      const priorityRules = await this.getActivePriorityRuleWeights();
       const placements = getBoostPlacementPriority(query);
       const listings = await this.prisma.listing.findMany({
         where,
         orderBy,
-        take:
-          hasAttributeFilters || hasCoordinateRadius
-            ? Math.max(take * 8, 100)
-            : take,
+        take: hasAttributeFilters || hasCoordinateRadius ? undefined : take,
         include: {
           ...rankedListingInclude,
           boosts: {
@@ -2261,11 +2305,12 @@ export class ListingsService implements OnModuleInit {
             ),
           })),
         undefined,
-        { includeAnalytics },
+        supplements,
       );
     }
 
     const hasExplicitSearchFilters =
+      Boolean(query.sellerId) ||
       Boolean(query.categorySlug) ||
       Boolean(query.search) ||
       Boolean(query.location) ||
@@ -2273,17 +2318,13 @@ export class ListingsService implements OnModuleInit {
       query.minPrice != null ||
       query.maxPrice != null ||
       hasAttributeFilters ||
-      (query.sort !== undefined && query.sort !== 'recommended');
+      query.sort !== undefined;
 
-    const candidateTake =
-      hasAttributeFilters || hasCoordinateRadius
-        ? Math.max(take * 12, 150)
-        : Math.max(take * 5, 50);
-    const priorityRules = await this.getActivePriorityRuleWeights();
+    const candidateTake = Math.max(take * 5, 50);
     const placements = getBoostPlacementPriority(query);
-    const scores = new Map<string, number>();
+    const scores = new WeakMap<RankedListingWithIncludes, number>();
     const score = (listing: RankedListingWithIncludes) => {
-      const cached = scores.get(listing.id);
+      const cached = scores.get(listing);
       if (cached !== undefined) return cached;
 
       const value = this.getListingPriorityScore(
@@ -2292,7 +2333,7 @@ export class ListingsService implements OnModuleInit {
         placements,
         now,
       );
-      scores.set(listing.id, value);
+      scores.set(listing, value);
       return value;
     };
     const compareRank = (
@@ -2303,7 +2344,8 @@ export class ListingsService implements OnModuleInit {
       if (!query.sort || query.sort === 'recommended') {
         return (
           score(second) - score(first) ||
-          compareListingsByQuerySort(first, second, query)
+          compareListingsByQuerySort(first, second, query) ||
+          first.id.localeCompare(second.id)
         );
       }
 
@@ -2312,35 +2354,73 @@ export class ListingsService implements OnModuleInit {
         score(second) - score(first) ||
         (query.sort.startsWith('price_')
           ? second.createdAt.getTime() - first.createdAt.getTime()
-          : 0)
+          : 0) ||
+        first.id.localeCompare(second.id)
       );
     };
 
     if (hasExplicitSearchFilters) {
-      // Keep a single candidate query, but rank matches before trimming the page.
-      const listings = await this.prisma.listing.findMany({
-        where,
-        orderBy,
-        take: candidateTake,
-        include: {
-          ...rankedListingInclude,
-          boosts: {
-            where: buildActiveBoostWhere(now).some,
-            orderBy: [{ startsAt: 'desc' as const }],
-          },
-        },
-      });
+      // Retain only the best page while scanning. A later batch may contain
+      // a higher priority match or another listing tied at the page boundary.
+      // Price/date scans can stop after the page and its tie group.
+      const batchSize =
+        query.sort && query.sort !== 'recommended'
+          ? Math.max(32, take + 1)
+          : candidates
+            ? candidates.size + 1
+            : Math.max(150, take * 2);
+      const matches: RankedListingWithIncludes[] = [];
+      let cursor: string | undefined;
+      while (true) {
+        const batch: RankedListingWithIncludes[] =
+          await this.prisma.listing.findMany({
+            relationLoadStrategy: 'join',
+            where,
+            orderBy: [orderBy, { id: 'asc' }],
+            take: batchSize,
+            ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+            include: {
+              ...(query.includeAnalytics === false &&
+              query.includeSellerRatings === false
+                ? searchCardInclude
+                : rankedListingInclude),
+              boosts: {
+                where: buildActiveBoostWhere(now).some,
+                orderBy: [{ startsAt: 'desc' as const }],
+              },
+            },
+          });
+        if (
+          candidates &&
+          batch.some(
+            (row) => candidates.get(row.id) !== row.updatedAt.getTime(),
+          )
+        ) {
+          // A concurrent edit can invalidate the keyword match after the index read.
+          return this.findAll(query, false, reportSource, false);
+        }
+        matches.push(
+          ...filterListingsByCoordinateRadius(batch, query).filter((listing) =>
+            listingMatchesAttributeFilters(listing, attributeFilters),
+          ),
+        );
+        matches.sort(compareRank).splice(take);
+        if (batch.length < batchSize) break;
+        const last = batch[batch.length - 1];
+        if (
+          query.sort &&
+          query.sort !== 'recommended' &&
+          matches.length === take &&
+          compareListingsByQuerySort(matches[take - 1], last, query) < 0
+        )
+          break;
+        cursor = last.id;
+      }
 
       return this.attachSellerRatingSummaries(
-        filterListingsByCoordinateRadius(listings, query)
-          .filter((listing) =>
-            listingMatchesAttributeFilters(listing, attributeFilters),
-          )
-          .sort(compareRank)
-          .slice(0, take)
-          .map((listing) => withoutRankingTransactions(listing)),
+        matches.map((listing) => withoutRankingTransactions(listing)),
         undefined,
-        { includeAnalytics },
+        supplements,
       );
     }
 
@@ -2378,6 +2458,7 @@ export class ListingsService implements OnModuleInit {
         ...where,
         ...(boostedIds.size ? { id: { notIn: [...boostedIds] } } : {}),
         AND: [
+          ...publicListingWhere(now).AND,
           {
             OR: [
               { paidPriorityEnabled: true },
@@ -2402,6 +2483,7 @@ export class ListingsService implements OnModuleInit {
           ...where,
           ...(rankedIds.size ? { id: { notIn: [...rankedIds] } } : {}),
           AND: [
+            ...publicListingWhere(now).AND,
             {
               OR: [{ categoryId }, { category: { parentId: categoryId } }],
             },
@@ -2424,6 +2506,7 @@ export class ListingsService implements OnModuleInit {
         ...where,
         ...(rankedIds.size ? { id: { notIn: [...rankedIds] } } : {}),
         AND: [
+          ...publicListingWhere(now).AND,
           {
             OR: [
               { adminPriorityPromoted: true },
@@ -2500,7 +2583,7 @@ export class ListingsService implements OnModuleInit {
     return this.attachSellerRatingSummaries(
       listings.map((listing) => withoutRankingTransactions(listing)),
       undefined,
-      { includeAnalytics },
+      supplements,
     );
   }
 
@@ -2508,11 +2591,15 @@ export class ListingsService implements OnModuleInit {
     await this.expireDueListings();
 
     const listing = await this.prisma.listing.findUnique({
-      where: { id },
+      where: { id, ...publicListingWhere() },
       include: listingInclude,
     });
 
-    if (!listing || listing.status !== ListingStatus.ACTIVE) {
+    if (
+      !listing ||
+      listing.status !== ListingStatus.ACTIVE ||
+      (listing.expiresAt && listing.expiresAt <= new Date())
+    ) {
       throw new NotFoundException('Listing not found');
     }
 
@@ -2522,7 +2609,7 @@ export class ListingsService implements OnModuleInit {
   async recordView(id: string, dto: RecordListingViewDto = {}) {
     const now = new Date();
     const listing = await this.prisma.listing.findUnique({
-      where: { id },
+      where: { id, ...publicListingWhere(now) },
       select: {
         id: true,
         status: true,
@@ -2629,6 +2716,35 @@ export class ListingsService implements OnModuleInit {
       updateListingDto.images,
       listing.images ?? [],
     );
+    if (isAdmin && updateListingDto.status) {
+      throw new BadRequestException('Use moderation to change listing status');
+    }
+    if (
+      !isAdmin &&
+      updateListingDto.status &&
+      !hasModeratedListingChanges(updateListingDto) &&
+      updateListingDto.status !== ListingStatus.REMOVED &&
+      !(
+        (listing.status === ListingStatus.ACTIVE ||
+          listing.status === ListingStatus.PAUSED) &&
+        (updateListingDto.status === ListingStatus.PAUSED ||
+          updateListingDto.status === ListingStatus.SOLD)
+      )
+    ) {
+      throw new BadRequestException('This status change is not available');
+    }
+    if (!isAdmin && hasModeratedListingChanges(updateListingDto)) {
+      if (
+        listing.status === ListingStatus.DRAFT ||
+        listing.status === ListingStatus.REMOVED ||
+        listing.status === ListingStatus.SOLD
+      ) {
+        throw new BadRequestException(
+          'Submit drafts through the publish action or create a new listing',
+        );
+      }
+      await this.requireSellerProfilesService().assertApprovedSeller(user.id);
+    }
     const ownerLifecycleStatus =
       updateListingDto.status === ListingStatus.SOLD ||
       updateListingDto.status === ListingStatus.REMOVED ||
@@ -2639,8 +2755,10 @@ export class ListingsService implements OnModuleInit {
       !isAdmin && hasModeratedListingChanges(updateListingDto);
     const nextStatus = isAdmin
       ? updateListingDto.status
-      : (ownerLifecycleStatus ??
-        (shouldResubmitForModeration ? ListingStatus.PENDING : undefined));
+      : shouldResubmitForModeration &&
+          ownerLifecycleStatus !== ListingStatus.REMOVED
+        ? ListingStatus.PENDING
+        : ownerLifecycleStatus;
     const lifecycleTargetCategory =
       lifecycleCategory ??
       (await this.prisma.category.findUnique({
@@ -2667,8 +2785,21 @@ export class ListingsService implements OnModuleInit {
     }
 
     const updatedListing = await this.prisma.listing.update({
-      where: { id },
+      where: { id, status: listing.status, updatedAt: listing.updatedAt },
       data: {
+        ...(listing.status === ListingStatus.APPROVED_UNPAID && nextStatus
+          ? {
+              transactions: {
+                updateMany: {
+                  where: {
+                    type: TransactionType.LISTING_FEE,
+                    status: TransactionStatus.PENDING,
+                  },
+                  data: { status: TransactionStatus.CANCELLED },
+                },
+              },
+            }
+          : {}),
         title: updateListingDto.title,
         description: updateListingDto.description,
         price:
@@ -2757,7 +2888,7 @@ export class ListingsService implements OnModuleInit {
       savedRows = await savedListingClient.findMany({
         where: {
           userId,
-          listing: { status: ListingStatus.ACTIVE },
+          listing: publicListingWhere(),
         },
         orderBy: { createdAt: 'desc' },
         include: {
@@ -2785,7 +2916,7 @@ export class ListingsService implements OnModuleInit {
 
   async saveListing(userId: string, listingId: string) {
     const listing = await this.prisma.listing.findUnique({
-      where: { id: listingId },
+      where: { id: listingId, ...publicListingWhere() },
       include: listingInclude,
     });
 
@@ -2876,8 +3007,17 @@ export class ListingsService implements OnModuleInit {
     }
 
     const deletedListing = await this.prisma.listing.update({
-      where: { id },
+      where: { id, status: listing.status },
       data: {
+        transactions: {
+          updateMany: {
+            where: {
+              type: TransactionType.LISTING_FEE,
+              status: TransactionStatus.PENDING,
+            },
+            data: { status: TransactionStatus.CANCELLED },
+          },
+        },
         status: isAdminRole(user.role)
           ? ListingStatus.DELETED
           : ListingStatus.REMOVED,
@@ -2895,6 +3035,15 @@ export class ListingsService implements OnModuleInit {
     return this.attachSellerRatingSummary(deletedListing);
   }
 
+  private async getModerationResult(id: string) {
+    const listing = await this.prisma.listing.findUnique({
+      where: { id },
+      include: listingInclude,
+    });
+    if (!listing) throw new NotFoundException('Listing not found');
+    return this.attachSellerRatingSummary(listing);
+  }
+
   async moderate(user: { id: string }, id: string, dto: ModerateListingDto) {
     const listing = await this.prisma.listing.findUnique({
       where: { id },
@@ -2907,39 +3056,182 @@ export class ListingsService implements OnModuleInit {
       throw new NotFoundException('Listing not found');
     }
 
-    const moderatedListing = await this.prisma.$transaction(async (tx) => {
-      const nextListing = await tx.listing.update({
-        where: { id },
+    const approve = dto.status === ListingStatus.ACTIVE;
+    const awaiting = ListingStatus.APPROVED_UNPAID;
+    const pending = listing.status === ListingStatus.PENDING;
+    const resume = approve && listing.status === ListingStatus.PAUSED;
+    if (
+      dto.status === listing.status ||
+      (approve && listing.status === awaiting)
+    ) {
+      return this.getModerationResult(id);
+    }
+    const allowed =
+      (approve && (pending || resume)) ||
+      (dto.status === ListingStatus.REJECTED &&
+        (pending || listing.status === awaiting)) ||
+      (dto.status === ListingStatus.PAUSED &&
+        listing.status === ListingStatus.ACTIVE) ||
+      dto.status === ListingStatus.DELETED ||
+      (dto.status === ListingStatus.REMOVED &&
+        listing.status !== ListingStatus.DELETED);
+    if (
+      !allowed ||
+      (resume && listing.expiresAt && listing.expiresAt <= new Date())
+    ) {
+      throw new BadRequestException(
+        'This listing cannot make that moderation transition',
+      );
+    }
+    if (approve) {
+      await this.requireSellerProfilesService().assertApprovedSeller(
+        listing.sellerId,
+      );
+    }
+    const paid =
+      approve && listing.listingPaymentMode === ListingPaymentMode.PAID;
+    const policy = paid
+      ? await this.getListingQuotaPolicy(listing.sellerId, listing.categoryId)
+      : null;
+    const result = await this.prisma.$transaction(async (tx) => {
+      const settled =
+        paid &&
+        (await tx.transaction.findFirst({
+          where: {
+            ...settledListingFee,
+            listingId: id,
+            userId: listing.sellerId,
+          },
+          select: { id: true },
+        }));
+      const status = paid && !settled ? awaiting : dto.status;
+      const now = new Date();
+      // Compare and set before creating any fee, refund, notification or projection.
+      const claim = await tx.listing.updateMany({
+        where: { id, status: listing.status, updatedAt: listing.updatedAt },
         data: {
-          status: dto.status,
-          ...this.getLifecycleDataForStatus(dto.status, listing.category),
+          status,
+          ...(status === awaiting
+            ? {
+                approvedAt: now,
+                publishedAt: null,
+                expiresAt: null,
+                rejectedAt: null,
+              }
+            : resume
+              ? {}
+              : this.getLifecycleDataForStatus(status, listing.category)),
           reviewedById: user.id,
-          reviewedAt: new Date(),
-          approvedAt:
-            dto.status === ListingStatus.ACTIVE ? new Date() : undefined,
-          rejectedAt:
-            dto.status === ListingStatus.REJECTED ? new Date() : undefined,
+          reviewedAt: now,
           rejectionReason:
-            dto.status === ListingStatus.REJECTED ? (dto.reason ?? null) : null,
-        },
-        select: {
-          id: true,
-          sellerId: true,
-          title: true,
-          status: true,
+            status === ListingStatus.REJECTED
+              ? dto.reason?.trim() || null
+              : null,
         },
       });
-
-      if (dto.status === ListingStatus.REJECTED) {
-        await this.refundListingFeeToWalletIfEligible(
-          tx,
-          nextListing.id,
-          nextListing.sellerId,
+      if (!claim.count) return null;
+      let request = null as {
+        id: string;
+        amount: Prisma.Decimal;
+        currency: string;
+      } | null;
+      if (status === awaiting && policy) {
+        const existing = await tx.transaction.findFirst({
+          where: {
+            listingId: id,
+            userId: listing.sellerId,
+            type: TransactionType.LISTING_FEE,
+            status: TransactionStatus.PENDING,
+          },
+        });
+        request =
+          existing ??
+          (await tx.transaction.create({
+            data: {
+              userId: listing.sellerId,
+              listingId: id,
+              type: TransactionType.LISTING_FEE,
+              status: TransactionStatus.PENDING,
+              amount: policy.listingFeeAmount,
+              currency: policy.listingFeeCurrency,
+              metadata: {
+                approvedAt: now.toISOString(),
+                reason: 'listing_approved',
+              },
+            },
+          }));
+      } else if (
+        status === ListingStatus.REJECTED ||
+        status === ListingStatus.DELETED ||
+        status === ListingStatus.REMOVED
+      ) {
+        await tx.transaction.updateMany({
+          where: {
+            listingId: id,
+            type: TransactionType.LISTING_FEE,
+            status: TransactionStatus.PENDING,
+          },
+          data: { status: TransactionStatus.CANCELLED },
+        });
+        if (
+          pending &&
+          status === ListingStatus.REJECTED &&
+          listing.listingPaymentMode === ListingPaymentMode.PAID
+        ) {
+          await this.refundListingFeeToWalletIfEligible(
+            tx,
+            id,
+            listing.sellerId,
+          );
+        }
+      }
+      return { status, request, approvedAt: now };
+    });
+    if (!result) {
+      const current = await this.getModerationResult(id);
+      if (
+        current.status === dto.status ||
+        (approve && current.status === awaiting)
+      )
+        return current;
+      throw new BadRequestException(
+        'Listing changed during review. Refresh and review it again.',
+      );
+    }
+    const moderatedListing = { ...listing, status: result.status };
+    if (result.request) {
+      try {
+        const input = {
+          transactionId: result.request.id,
+          listingId: id,
+          userId: listing.sellerId,
+          listingTitle: listing.title,
+          amount: result.request.amount,
+          currency: result.request.currency,
+        };
+        if (
+          this.paymentsService?.providerName &&
+          this.paymentsService.providerName !== 'dev'
+        ) {
+          await this.paymentsService.createListingFeePaymentIntent({
+            ...input,
+            metadata: {
+              approvedAt: result.approvedAt.toISOString(),
+              reason: 'listing_approved',
+            },
+          });
+        } else {
+          await this.notifications?.notifyPaymentRequested({
+            ...input,
+            type: TransactionType.LISTING_FEE,
+          });
+        }
+      } catch {
+        this.logger.warn(
+          `Could not prepare listing fee checkout or notification for ${id}`,
         );
       }
-
-      return nextListing;
-    });
+    }
 
     const updatedListing = await this.prisma.listing.findUnique({
       where: { id: moderatedListing.id },
@@ -3126,136 +3418,6 @@ export class ListingsService implements OnModuleInit {
     });
   }
 
-  private async createPaidListingWithFeeTransaction({
-    user,
-    listingData,
-    policy,
-  }: {
-    user: ActingUser;
-    listingData: Prisma.ListingCreateArgs['data'];
-    policy: ListingQuotaPolicy;
-  }) {
-    return this.prisma.$transaction(async (tx) => {
-      const createdListing = await tx.listing.create({
-        data: listingData,
-        include: listingInclude,
-      });
-
-      await this.collectListingFeeFromWallet(tx, {
-        userId: user.id,
-        listingId: createdListing.id,
-        policy,
-      });
-
-      return createdListing;
-    });
-  }
-
-  private async ensurePaidListingFeeCollected(
-    tx: Prisma.TransactionClient,
-    input: {
-      userId: string;
-      listingId: string;
-      policy: ListingQuotaPolicy;
-    },
-  ) {
-    const existingPaidFee = await tx.transaction.findFirst({
-      where: {
-        listingId: input.listingId,
-        userId: input.userId,
-        type: TransactionType.LISTING_FEE,
-        status: {
-          in: [TransactionStatus.SUCCEEDED, TransactionStatus.REFUNDED],
-        },
-      },
-      select: { id: true },
-    });
-
-    if (existingPaidFee) {
-      return existingPaidFee;
-    }
-
-    return this.collectListingFeeFromWallet(tx, input);
-  }
-
-  private async collectListingFeeFromWallet(
-    tx: Prisma.TransactionClient,
-    input: {
-      userId: string;
-      listingId: string;
-      policy: ListingQuotaPolicy;
-    },
-  ) {
-    const { userId, listingId, policy } = input;
-    const wallet = await tx.walletAccount.upsert({
-      where: { userId },
-      update: {},
-      create: {
-        userId,
-        currency: policy.listingFeeCurrency,
-      },
-    });
-
-    if (wallet.currency !== policy.listingFeeCurrency) {
-      throw new BadRequestException(
-        'Wallet currency does not match listing fee currency',
-      );
-    }
-
-    if (new Prisma.Decimal(wallet.balance).lt(policy.listingFeeAmount)) {
-      throw new BadRequestException(
-        'Insufficient wallet balance for the listing fee',
-      );
-    }
-
-    const nextBalance = new Prisma.Decimal(wallet.balance).minus(
-      policy.listingFeeAmount,
-    );
-    const paidAt = new Date();
-    const transaction = await tx.transaction.create({
-      data: {
-        userId,
-        listingId,
-        type: TransactionType.LISTING_FEE,
-        status: TransactionStatus.SUCCEEDED,
-        amount: policy.listingFeeAmount,
-        currency: policy.listingFeeCurrency,
-        provider: 'wallet',
-        providerRef: `wallet:${userId}:${listingId}:${paidAt.getTime()}`,
-        metadata: {
-          reason: 'free_listing_quota_exhausted',
-          freeListingAllowance: policy.freeListingAllowance,
-          paidAt: paidAt.toISOString(),
-          walletPaidAt: paidAt.toISOString(),
-        },
-      },
-    });
-
-    await tx.walletAccount.update({
-      where: { id: wallet.id },
-      data: {
-        balance: nextBalance,
-      },
-    });
-    await tx.walletLedger.create({
-      data: {
-        walletId: wallet.id,
-        transactionId: transaction.id,
-        type: 'LISTING_FEE',
-        amount: policy.listingFeeAmount.mul(-1),
-        currency: policy.listingFeeCurrency,
-        balanceAfter: nextBalance,
-        metadata: {
-          listingId,
-          reason: 'free_listing_quota_exhausted',
-          freeListingAllowance: policy.freeListingAllowance,
-        },
-      },
-    });
-
-    return transaction;
-  }
-
   private async refundListingFeeToWalletIfEligible(
     tx: Prisma.TransactionClient,
     listingId: string,
@@ -3271,7 +3433,7 @@ export class ListingsService implements OnModuleInit {
       orderBy: { createdAt: 'desc' },
     });
 
-    if (!feeTransaction) {
+    if (!feeTransaction || feeTransaction.provider !== 'wallet') {
       return null;
     }
 
@@ -3588,9 +3750,11 @@ export class ListingsService implements OnModuleInit {
     const includeAnalytics = options?.includeAnalytics !== false;
 
     const [summaries, engagementStats] = await Promise.all([
-      this.getSellerRatingSummaryMap(
-        listings.map((listing) => listing.sellerId),
-      ),
+      options?.includeSellerRatings === false
+        ? Promise.resolve(new Map<string, SellerRatingSummary>())
+        : this.getSellerRatingSummaryMap(
+            listings.map((listing) => listing.sellerId),
+          ),
       includeAnalytics
         ? this.getListingEngagementStatsMap(listings, viewerId)
         : Promise.resolve(new Map<string, ListingEngagementStats>()),
@@ -3609,12 +3773,13 @@ export class ListingsService implements OnModuleInit {
       return {
         ...listing,
         analytics,
-        seller: listing.seller
-          ? {
-              ...listing.seller,
-              ...summary,
-            }
-          : listing.seller,
+        seller:
+          listing.seller && options?.includeSellerRatings !== false
+            ? {
+                ...listing.seller,
+                ...summary,
+              }
+            : listing.seller,
       };
     });
   }
@@ -3945,6 +4110,13 @@ export class ListingsService implements OnModuleInit {
 
     if (!images.length) {
       return [];
+    }
+
+    const assetIds = images.flatMap((image) =>
+      image.assetId ? [image.assetId] : [],
+    );
+    if (new Set(assetIds).size !== assetIds.length) {
+      throw new BadRequestException('Each uploaded photo can only appear once');
     }
 
     const primaryIndex = Math.max(

@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { completeListingPaymentAction } from "@/app/(main)/actions";
+import { notFound } from "next/navigation";
 import { requireSessionContext } from "@/lib/auth-dal";
 import {
   fetchMyListing,
@@ -25,19 +25,19 @@ function getStatusCopy(status: ApiTransactionStatus | undefined) {
       return {
         eyebrow: "Payment complete",
         title: "Listing fee paid",
-        body: "Your listing fee is complete. The listing remains in moderation until it is approved.",
+        body: "Payment has been confirmed. Check the current listing status below.",
       };
     case "FAILED":
       return {
         eyebrow: "Payment failed",
         title: "Listing fee payment failed",
-        body: "The listing fee was not completed. You can try again from this checkout.",
+        body: "Payment failed. Your listing remains private.",
       };
     case "CANCELLED":
       return {
         eyebrow: "Payment cancelled",
         title: "Listing checkout was cancelled",
-        body: "No listing fee was collected. Resume payment when you are ready.",
+        body: "No listing fee was collected. Your listing remains private.",
       };
     case "REFUNDED":
       return {
@@ -76,16 +76,21 @@ export default async function ListingCheckoutPage(
         type: "LISTING_FEE",
       }),
     ]);
+  if (!listing) notFound();
   const transaction =
-    transactionFromParams ??
+    (transactionFromParams?.listingId === listing.id && transactionFromParams.type === "LISTING_FEE"
+      ? transactionFromParams : undefined) ??
     listingTransactions.find((item) => item.status === "PENDING") ??
-    listingTransactions[0] ??
-    null;
-  const status = transaction?.status ?? searchParams.status;
-  const providerRef = transaction?.providerRef ?? searchParams.providerRef;
-  const copy = getStatusCopy(status);
-  const canPay =
-    transaction?.status === "PENDING" || (!transaction && status !== "SUCCEEDED");
+    listingTransactions[0];
+  const status = transaction?.status;
+  const copy = transaction ? getStatusCopy(status) : {
+    eyebrow: "Listing payment",
+    title: "No payment requested",
+    body: "Check My listings for the latest review status.",
+  };
+  const awaiting = listing.status === "Approved unpaid" && status === "PENDING";
+  const checkoutUrl = awaiting && transaction?.provider && transaction.provider !== "dev"
+    ? transaction.checkoutUrl : undefined;
 
   return (
     <div className="page max-w-4xl">
@@ -110,49 +115,25 @@ export default async function ListingCheckoutPage(
         <div className="panel">
           <p className="text-sm text-[var(--muted)]">Listing fee</p>
           <p className="mt-2 text-lg font-black">
-            {transaction?.amountLabel ?? "Payment required"}
+            {transaction?.amountLabel ?? "No payment due"}
           </p>
           <p className="mt-1 text-sm text-[var(--muted)]">
-            {transaction?.statusLabel ?? status ?? "Pending"}
+            {transaction?.statusLabel ?? "No request"}
           </p>
         </div>
       </section>
 
       <section className="mt-6 panel">
-        {canPay ? (
-          <form action={completeListingPaymentAction} className="grid gap-4">
-            <input type="hidden" name="listingId" value={params.listingId} />
-            <input
-              type="hidden"
-              name="returnTo"
-              value={`/listings/${params.listingId}/checkout`}
-            />
-            {providerRef ? (
-              <input type="hidden" name="providerRef" value={providerRef} />
-            ) : null}
-            <div>
-              <p className="text-sm font-black uppercase tracking-wide text-[var(--muted)]">
-                Gateway checkout
-              </p>
-              <p className="mt-2 text-sm leading-6 text-[var(--muted)]">
-                This environment uses the dev payment gateway. Pressing pay will
-                mark the provider checkout as successful and update the
-                transaction.
-              </p>
-            </div>
-            <button className="action-primary w-full px-4 py-3 text-sm font-black sm:w-fit">
-              Pay listing fee
-            </button>
-          </form>
+        {checkoutUrl ? (
+          <a href={checkoutUrl} className="action-primary inline-block px-4 py-3 text-sm font-black">
+            Pay listing fee
+          </a>
         ) : (
-          <div>
-            <p className="text-sm font-black uppercase tracking-wide text-[var(--muted)]">
-              Checkout status
-            </p>
-            <p className="mt-2 text-sm leading-6 text-[var(--muted)]">
-              No pending payment action is required for this listing.
-            </p>
-          </div>
+          <p className="text-sm leading-6 text-[var(--muted)]">
+            {awaiting
+              ? "Online payment is unavailable. Your approved listing stays private until payment is confirmed."
+              : "No checkout is available for this request."}
+          </p>
         )}
       </section>
 

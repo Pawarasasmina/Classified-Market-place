@@ -1,42 +1,11 @@
+import { listingReindexInclude } from '../public-projection';
 import { Injectable, Logger } from '@nestjs/common';
-import { ListingStatus, Prisma } from '@prisma/client';
+import { publicListingWhere } from '../../listings/listing-visibility';
+
 import { PrismaService } from '../../prisma/prisma.service';
 import { ListingsIndexer } from '../indexers/listings.indexer';
 
 const DEFAULT_BATCH_SIZE = 500;
-
-const listingReindexInclude = {
-  category: true,
-  seller: {
-    select: {
-      id: true,
-      displayName: true,
-      avatarUrl: true,
-      location: true,
-      emailVerified: true,
-      phoneVerified: true,
-      role: true,
-      sellerPriorityTier: true,
-      reputationScore: true,
-      createdAt: true,
-      updatedAt: true,
-      sellerProfile: {
-        include: {
-          privilegeTier: true,
-        },
-      },
-    },
-  },
-  images: {
-    orderBy: [{ isPrimary: 'desc' as const }, { sortOrder: 'asc' as const }],
-  },
-  _count: {
-    select: {
-      views: true,
-      savedBy: true,
-    },
-  },
-} satisfies Prisma.ListingInclude;
 
 @Injectable()
 export class ReindexListingsJob {
@@ -47,9 +16,13 @@ export class ReindexListingsJob {
     private readonly listingsIndexer: ListingsIndexer,
   ) {}
 
-  async run(): Promise<void> {
+  async run(
+    index?: string,
+    verify?: (documents: { id: string }[]) => Promise<void>,
+  ): Promise<void> {
+    const where = publicListingWhere();
     const stats = {
-      total: await this.prisma.listing.count(),
+      total: await this.prisma.listing.count({ where }),
       processed: 0,
       indexed: 0,
       skipped: 0,
@@ -63,7 +36,7 @@ export class ReindexListingsJob {
 
     while (true) {
       const listings = await this.prisma.listing.findMany({
-        where: lastId ? { id: { gt: lastId } } : undefined,
+        where: { ...where, ...(lastId ? { id: { gt: lastId } } : {}) },
         orderBy: { id: 'asc' },
         take: DEFAULT_BATCH_SIZE,
         include: listingReindexInclude,
@@ -73,16 +46,12 @@ export class ReindexListingsJob {
         break;
       }
 
+      const documents: { id: string }[] = [];
       for (const listing of listings) {
         stats.processed += 1;
 
         try {
-          if (listing.status !== ListingStatus.ACTIVE) {
-            stats.skipped += 1;
-            continue;
-          }
-
-          await this.listingsIndexer.indexListing(listing);
+          documents.push(this.listingsIndexer.mapListingToDocument(listing));
           stats.indexed += 1;
         } catch (error) {
           stats.failed += 1;
@@ -92,6 +61,8 @@ export class ReindexListingsJob {
         }
       }
 
+      if (verify) await verify(documents);
+      else await this.listingsIndexer.backfill(documents, index);
       lastId = listings[listings.length - 1]?.id;
       this.logger.log(
         `Listings reindex progress. processed=${stats.processed}, indexed=${stats.indexed}, skipped=${stats.skipped}, failed=${stats.failed}`,
@@ -101,6 +72,7 @@ export class ReindexListingsJob {
     this.logger.log(
       `Listings reindex completed. total=${stats.total}, processed=${stats.processed}, indexed=${stats.indexed}, skipped=${stats.skipped}, failed=${stats.failed}`,
     );
+    if (stats.failed) throw new Error('Listing backfill incomplete');
   }
 
   private getSafeErrorMessage(error: unknown) {

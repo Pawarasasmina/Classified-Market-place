@@ -34,7 +34,7 @@ export default async function EditListingPage(props: EditListingPageProps) {
           Saved changes return to moderation before public visibility.
         </p>
       </div>
-      <ListingForm categories={categories} listing={listing} />
+      <ListingForm key={user.id + listing.id} owner={user.id} categories={categories} listing={listing} />
     </div>
   );
 }

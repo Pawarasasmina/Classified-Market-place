@@ -1,3 +1,6 @@
+import { userReindexSelect } from '../public-projection';
+import { publicListingWhere } from '../../listings/listing-visibility';
+import { PrismaService } from '../../prisma/prisma.service';
 import { Injectable, Logger } from '@nestjs/common';
 import { USERS_CURRENT_ALIAS } from '../constants/elasticsearch-indices.constants';
 import { ElasticsearchService } from '../elasticsearch.service';
@@ -12,9 +15,49 @@ type UnknownRecord = Record<string, unknown>;
 export class UsersIndexer {
   private readonly logger = new Logger(UsersIndexer.name);
 
-  constructor(private readonly elasticsearchService: ElasticsearchService) {}
+  constructor(
+    private readonly elasticsearchService: ElasticsearchService,
+    private readonly prisma: PrismaService,
+  ) {}
+
+  async backfill(documents: { id: string }[], index = USERS_CURRENT_ALIAS) {
+    return this.elasticsearchService.backfill(index, documents);
+  }
 
   async indexUser(user: unknown): Promise<void> {
+    const id = this.readString(this.toRecord(user)?.id);
+    if (!id) throw new Error('Missing user id');
+    const current = await this.prisma.user.findUnique({
+      where: { id, deactivatedAt: null, role: 'USER' },
+      select: userReindexSelect,
+    });
+    if (!current) return this.deleteUser(id);
+    const [count, rating, totalReviews] = await Promise.all([
+      this.prisma.listing.count({
+        where: { sellerId: id, ...publicListingWhere() },
+      }),
+      this.prisma.sellerRating.aggregate({
+        where: { sellerId: id },
+        _avg: { stars: true },
+      }),
+      this.prisma.sellerRating.count({
+        where: {
+          sellerId: id,
+          review: { not: null },
+          reviewStatus: 'APPROVED',
+        },
+      }),
+    ]);
+    user = {
+      ...current,
+      totalListings: count,
+      activeListings: count,
+      averageRating:
+        rating._avg.stars == null
+          ? undefined
+          : Number(rating._avg.stars.toFixed(1)),
+      totalReviews,
+    };
     const document = this.mapUserToDocument(user);
 
     try {
@@ -65,48 +108,17 @@ export class UsersIndexer {
     }
 
     const sellerProfile = this.toRecord(source.sellerProfile);
-    const privilegeTier = this.toRecord(sellerProfile?.privilegeTier);
-    const formAnswers = this.toRecord(sellerProfile?.formAnswers);
-    const requestMetadata = this.toRecord(sellerProfile?.requestMetadata);
     const countRecord = this.toRecord(source._count);
-    const kyc = this.toRecord(source.kyc);
     const listings = Array.isArray(source.listings) ? source.listings : [];
     const displayName =
       this.readString(source.displayName) ?? this.readString(source.name);
     const username = this.readString(source.username);
     const role = this.readString(source.role);
     const accountType = this.readAccountType(source, sellerProfile, role);
-    const kycStatus =
-      this.readString(source.kycStatus) ??
-      this.readString(kyc?.status) ??
-      this.readString(sellerProfile?.verifiedSellerStatus) ??
-      this.readString(sellerProfile?.status);
-    const kycLevel =
-      this.readInteger(source.kycLevel) ??
-      this.readInteger(kyc?.level) ??
-      this.readInteger(sellerProfile?.kycLevel) ??
-      this.readTierLevel(
-        this.readString(privilegeTier?.code) ??
-          this.readString(source.sellerPriorityTier),
-      );
-    const businessName = this.readBusinessName(
-      source,
-      sellerProfile,
-      formAnswers,
-    );
-    const businessCategory = this.readBusinessCategory(
-      source,
-      sellerProfile,
-      formAnswers,
-    );
-    const city =
-      this.readString(source.city) ??
-      this.readString(formAnswers?.city) ??
-      this.readString(requestMetadata?.city);
-    const area =
-      this.readString(source.area) ??
-      this.readString(formAnswers?.area) ??
-      this.readString(requestMetadata?.area);
+    const businessName = this.readString(source.businessName);
+    const businessCategory = this.readString(source.businessCategory);
+    const city = this.readString(source.city);
+    const area = this.readString(source.area);
     const averageRating =
       this.readNumber(source.averageRating) ??
       this.readNumber(source.ratingAverage) ??
@@ -136,18 +148,6 @@ export class UsersIndexer {
     this.assignIfDefined(document, 'username', username);
     this.assignIfDefined(document, 'role', role);
     this.assignIfDefined(document, 'accountType', accountType);
-    this.assignIfDefined(document, 'kycStatus', kycStatus);
-    this.assignIfDefined(document, 'kycLevel', kycLevel);
-    this.assignIfDefined(
-      document,
-      'phoneVerified',
-      this.readBoolean(source.phoneVerified),
-    );
-    this.assignIfDefined(
-      document,
-      'emailVerified',
-      this.readBoolean(source.emailVerified),
-    );
     this.assignIfDefined(
       document,
       'businessVerified',
@@ -183,12 +183,6 @@ export class UsersIndexer {
       'updatedAt',
       this.readDateString(source.updatedAt),
     );
-    this.assignIfDefined(
-      document,
-      'lastActiveAt',
-      this.readDateString(source.lastActiveAt) ??
-        this.readDateString(source.lastLoginAt),
-    );
     this.assignIfDefined(document, 'suggest', suggest);
 
     return document;
@@ -216,36 +210,6 @@ export class UsersIndexer {
     );
   }
 
-  private readBusinessName(
-    source: UnknownRecord,
-    sellerProfile: UnknownRecord | undefined,
-    formAnswers: UnknownRecord | undefined,
-  ) {
-    return (
-      this.readString(source.businessName) ??
-      this.readString(sellerProfile?.businessName) ??
-      this.readString(formAnswers?.business_name) ??
-      this.readString(formAnswers?.businessName) ??
-      this.readString(formAnswers?.company_name) ??
-      this.readString(formAnswers?.companyName)
-    );
-  }
-
-  private readBusinessCategory(
-    source: UnknownRecord,
-    sellerProfile: UnknownRecord | undefined,
-    formAnswers: UnknownRecord | undefined,
-  ) {
-    return (
-      this.readString(source.businessCategory) ??
-      this.readString(sellerProfile?.businessCategory) ??
-      this.readString(formAnswers?.business_category) ??
-      this.readString(formAnswers?.businessCategory) ??
-      this.readString(formAnswers?.seller_type) ??
-      this.readString(formAnswers?.sellerType)
-    );
-  }
-
   private readBusinessVerified(
     source: UnknownRecord,
     sellerProfile: UnknownRecord | undefined,
@@ -259,23 +223,6 @@ export class UsersIndexer {
     }
 
     return this.readString(sellerProfile?.verifiedSellerStatus) === 'VERIFIED';
-  }
-
-  private readTierLevel(tier: string | undefined) {
-    switch (tier?.toUpperCase()) {
-      case 'VIP':
-        return 3;
-      case 'VERIFIED':
-        return 2;
-      case 'AUTHORIZED':
-      case 'PREMIUM':
-        return 1;
-      case 'FREE':
-      case 'NONE':
-        return 0;
-      default:
-        return undefined;
-    }
   }
 
   private countListings(listings: unknown[]) {

@@ -71,6 +71,7 @@ type ListingQuery = {
   categorySlug?: string;
   attributeFilters?: Record<string, string | number | boolean>;
   includeAnalytics?: boolean;
+  includeSellerRatings?: boolean;
   sellerId?: string;
   status?: ApiListingStatus;
   location?: string;
@@ -316,7 +317,8 @@ type RegisterResponse = {
 };
 
 type ListingImagePayload = {
-  url: string;
+  url?: string;
+  assetId?: string;
   altText?: string;
   isPrimary?: boolean;
 };
@@ -750,6 +752,17 @@ export async function fetchAdminAdvertisementBanners(accessToken: string) {
   return banners.map(mapAdvertisementBanner);
 }
 
+export async function uploadListingPhoto(accessToken: string, file: File, uploadKey: string) {
+  const body = new FormData();
+  body.set("file", file);
+  body.set("uploadKey", uploadKey);
+  return apiRequest<UploadedMediaAsset>("/media/listing-images", {
+    method: "POST",
+    accessToken,
+    body,
+  });
+}
+
 export async function uploadAdvertisementBannerImage(
   accessToken: string,
   file: File,
@@ -1179,6 +1192,7 @@ export async function fetchListingsStrict(query: ListingQuery = {}) {
           ? JSON.stringify(query.attributeFilters)
           : undefined,
       includeAnalytics: query.includeAnalytics,
+      includeSellerRatings: query.includeSellerRatings,
       sellerId: query.sellerId,
       location: query.location,
       centerLatitude: query.centerLatitude,

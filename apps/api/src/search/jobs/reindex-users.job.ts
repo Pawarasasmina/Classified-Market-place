@@ -1,36 +1,11 @@
+import { userReindexSelect } from '../public-projection';
 import { Injectable, Logger } from '@nestjs/common';
-import { ListingStatus, Prisma, SellerReviewStatus } from '@prisma/client';
+import { publicListingWhere } from '../../listings/listing-visibility';
+import { SellerReviewStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { UsersIndexer } from '../indexers/users.indexer';
 
 const DEFAULT_BATCH_SIZE = 500;
-
-const userReindexSelect = {
-  id: true,
-  displayName: true,
-  avatarUrl: true,
-  location: true,
-  emailVerified: true,
-  phoneVerified: true,
-  role: true,
-  sellerPriorityTier: true,
-  reputationScore: true,
-  createdAt: true,
-  updatedAt: true,
-  lastLoginAt: true,
-  deactivatedAt: true,
-  sellerProfile: {
-    include: {
-      privilegeTier: true,
-    },
-  },
-  _count: {
-    select: {
-      listings: true,
-      sellerRatingsReceived: true,
-    },
-  },
-} satisfies Prisma.UserSelect;
 
 @Injectable()
 export class ReindexUsersJob {
@@ -41,9 +16,13 @@ export class ReindexUsersJob {
     private readonly usersIndexer: UsersIndexer,
   ) {}
 
-  async run(): Promise<void> {
+  async run(
+    index?: string,
+    verify?: (documents: { id: string }[]) => Promise<void>,
+  ): Promise<void> {
+    const where = { deactivatedAt: null, role: 'USER' };
     const stats = {
-      total: await this.prisma.user.count(),
+      total: await this.prisma.user.count({ where }),
       processed: 0,
       indexed: 0,
       skipped: 0,
@@ -57,7 +36,7 @@ export class ReindexUsersJob {
 
     while (true) {
       const users = await this.prisma.user.findMany({
-        where: lastId ? { id: { gt: lastId } } : undefined,
+        where: { ...where, ...(lastId ? { id: { gt: lastId } } : {}) },
         orderBy: { id: 'asc' },
         take: DEFAULT_BATCH_SIZE,
         select: userReindexSelect,
@@ -75,23 +54,21 @@ export class ReindexUsersJob {
           this.getReviewCounts(userIds),
         ]);
 
+      const documents: { id: string }[] = [];
       for (const user of users) {
         stats.processed += 1;
 
         try {
-          if (user.deactivatedAt) {
-            stats.skipped += 1;
-            continue;
-          }
-
           const ratingSummary = ratingSummaries.get(user.id);
 
-          await this.usersIndexer.indexUser({
+          const input = {
             ...user,
+            totalListings: activeListingCounts.get(user.id) ?? 0,
             activeListings: activeListingCounts.get(user.id) ?? 0,
             averageRating: ratingSummary?.averageRating,
             totalReviews: reviewCounts.get(user.id) ?? 0,
-          });
+          };
+          documents.push(this.usersIndexer.mapUserToDocument(input));
           stats.indexed += 1;
         } catch (error) {
           stats.failed += 1;
@@ -101,6 +78,8 @@ export class ReindexUsersJob {
         }
       }
 
+      if (verify) await verify(documents);
+      else await this.usersIndexer.backfill(documents, index);
       lastId = users[users.length - 1]?.id;
       this.logger.log(
         `Users reindex progress. processed=${stats.processed}, indexed=${stats.indexed}, skipped=${stats.skipped}, failed=${stats.failed}`,
@@ -110,6 +89,7 @@ export class ReindexUsersJob {
     this.logger.log(
       `Users reindex completed. total=${stats.total}, processed=${stats.processed}, indexed=${stats.indexed}, skipped=${stats.skipped}, failed=${stats.failed}`,
     );
+    if (stats.failed) throw new Error('User backfill incomplete');
   }
 
   private async getActiveListingCounts(userIds: string[]) {
@@ -117,7 +97,7 @@ export class ReindexUsersJob {
       by: ['sellerId'],
       where: {
         sellerId: { in: userIds },
-        status: ListingStatus.ACTIVE,
+        ...publicListingWhere(),
       },
       _count: {
         _all: true,

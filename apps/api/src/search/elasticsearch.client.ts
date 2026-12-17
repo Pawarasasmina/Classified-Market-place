@@ -9,6 +9,8 @@ export function createElasticsearchClient(
 ): Client {
   const clientOptions: ClientOptions = {
     node: options.node,
+    maxRetries: 0,
+    requestTimeout: 5000,
   };
 
   if (options.apiKey) {

@@ -158,6 +158,8 @@ export default async function ListingDetailPage(props: ListingDetailPageProps) {
     fetchSellerReviews(listing.sellerId),
     fetchListings({
       categorySlug: listing.categorySlug || undefined,
+      includeAnalytics: false,
+      includeSellerRatings: false,
       take: 4,
     }),
   ]);

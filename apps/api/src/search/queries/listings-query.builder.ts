@@ -1,8 +1,4 @@
-import type {
-  QueryDslQueryContainer,
-  SearchRequest,
-  SortCombinations,
-} from '@elastic/elasticsearch/lib/api/types';
+import type { estypes } from '@elastic/elasticsearch';
 import { ListingStatus } from '@prisma/client';
 import { LISTINGS_CURRENT_ALIAS } from '../constants/elasticsearch-indices.constants';
 import {
@@ -15,7 +11,7 @@ const DEFAULT_LIMIT = 20;
 
 export function buildListingsSearchQuery(
   dto: SearchListingsDto,
-): SearchRequest {
+): estypes.SearchRequest {
   const page = dto.page ?? DEFAULT_PAGE;
   const limit = dto.limit ?? DEFAULT_LIMIT;
   const from = (page - 1) * limit;
@@ -50,12 +46,14 @@ export function buildListingsSearchQuery(
         ],
       },
     },
-    sort: buildListingsSort(dto),
+    sort: [...buildListingsSort(dto), { id: 'asc' }],
   };
 }
 
-function buildBoolQuery(dto: SearchListingsDto): QueryDslQueryContainer {
-  const must: QueryDslQueryContainer[] = [buildKeywordQuery(dto.q)];
+function buildBoolQuery(
+  dto: SearchListingsDto,
+): estypes.QueryDslQueryContainer {
+  const must: estypes.QueryDslQueryContainer[] = [buildKeywordQuery(dto.q)];
   const filter = buildFilters(dto);
 
   return {
@@ -66,7 +64,9 @@ function buildBoolQuery(dto: SearchListingsDto): QueryDslQueryContainer {
   };
 }
 
-function buildKeywordQuery(q: string | undefined): QueryDslQueryContainer {
+function buildKeywordQuery(
+  q: string | undefined,
+): estypes.QueryDslQueryContainer {
   const query = q?.trim();
 
   if (!query) {
@@ -85,14 +85,17 @@ function buildKeywordQuery(q: string | undefined): QueryDslQueryContainer {
   };
 }
 
-function buildFilters(dto: SearchListingsDto): QueryDslQueryContainer[] {
-  const filters: QueryDslQueryContainer[] = [
-    {
-      term: {
-        status: dto.status ?? ListingStatus.ACTIVE,
-      },
-    },
+export function publicSearchFilters(): estypes.QueryDslQueryContainer[] {
+  return [
+    { term: { status: ListingStatus.ACTIVE } },
+    { bool: { must_not: [{ range: { expiresAt: { lte: 'now' } } }] } },
   ];
+}
+
+function buildFilters(
+  dto: SearchListingsDto,
+): estypes.QueryDslQueryContainer[] {
+  const filters = publicSearchFilters();
 
   addTermFilter(filters, 'categoryId', dto.categoryId);
   addTermFilter(filters, 'categorySlug', dto.categorySlug);
@@ -115,7 +118,7 @@ function buildFilters(dto: SearchListingsDto): QueryDslQueryContainer[] {
 }
 
 function addTermFilter(
-  filters: QueryDslQueryContainer[],
+  filters: estypes.QueryDslQueryContainer[],
   field: string,
   value: string | undefined,
 ) {
@@ -132,7 +135,7 @@ function addTermFilter(
 
 function buildPriceRange(
   dto: SearchListingsDto,
-): QueryDslQueryContainer | undefined {
+): estypes.QueryDslQueryContainer | undefined {
   if (dto.minPrice === undefined && dto.maxPrice === undefined) {
     return undefined;
   }
@@ -149,7 +152,7 @@ function buildPriceRange(
 
 function buildLocationRadiusFilter(
   dto: SearchListingsDto,
-): QueryDslQueryContainer | undefined {
+): estypes.QueryDslQueryContainer | undefined {
   if (
     dto.lat === undefined ||
     dto.lon === undefined ||
@@ -169,16 +172,24 @@ function buildLocationRadiusFilter(
   };
 }
 
-function buildListingsSort(dto: SearchListingsDto): SortCombinations[] {
+function buildListingsSort(dto: SearchListingsDto): estypes.SortCombinations[] {
   switch (dto.sortBy ?? SearchListingsSortBy.RELEVANCE) {
     case SearchListingsSortBy.NEWEST:
-      return [{ createdAt: 'desc' }];
+      return [{ createdAt: 'desc' }, { boostRankScore: 'desc' }];
     case SearchListingsSortBy.OLDEST:
       return [{ createdAt: 'asc' }];
     case SearchListingsSortBy.PRICE_LOW:
-      return [{ basePrice: 'asc' }];
+      return [
+        { basePrice: 'asc' },
+        { boostRankScore: 'desc' },
+        { createdAt: 'desc' },
+      ];
     case SearchListingsSortBy.PRICE_HIGH:
-      return [{ basePrice: 'desc' }];
+      return [
+        { basePrice: 'desc' },
+        { boostRankScore: 'desc' },
+        { createdAt: 'desc' },
+      ];
     case SearchListingsSortBy.DISTANCE:
       if (dto.lat !== undefined && dto.lon !== undefined) {
         return [
@@ -208,7 +219,7 @@ function buildListingsSort(dto: SearchListingsDto): SortCombinations[] {
   }
 }
 
-function buildRelevanceSort(): SortCombinations[] {
+function buildRelevanceSort(): estypes.SortCombinations[] {
   return [
     { _score: { order: 'desc' } },
     { boostRankScore: 'desc' },
