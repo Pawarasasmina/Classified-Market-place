@@ -471,6 +471,35 @@ function normalizeCategorySchemaFields(
   });
 }
 
+// Preserve retired fields and legacy photos only on same-category edits.
+function attributesForWrite(
+  category: ListingCategory,
+  submitted: Record<string, unknown> | undefined,
+  existing?: { categoryId: string; attributes: Prisma.JsonValue | null } | null,
+) {
+  const old = existing?.categoryId === category.id ? existing.attributes : null;
+  const previous =
+    old && typeof old === 'object' && !Array.isArray(old) ? old : {};
+  const keys = new Set(
+    normalizeCategorySchemaFields(category.schemaDefinition).map((f) => f.key),
+  );
+  if (!submitted) return existing ? previous : undefined;
+  if (keys.size) {
+    for (const [key, value] of Object.entries(submitted)) {
+      if (
+        !keys.has(key) &&
+        (!Object.hasOwn(previous, key) || previous[key] !== value)
+      ) {
+        throw new BadRequestException('Unknown category field: ' + key);
+      }
+    }
+  }
+  const retired = Object.fromEntries(
+    Object.entries(previous).filter(([key]) => !keys.has(key)),
+  );
+  return { ...retired, ...submitted };
+}
+
 function hasMeaningfulAttributeValue(
   value: unknown,
   type: CategorySchemaField['type'],
@@ -1115,11 +1144,7 @@ export class ListingsService implements OnModuleInit {
         continue;
       }
 
-      if (
-        field.type === 'select' &&
-        field.options?.length &&
-        !field.options.includes(value.trim())
-      ) {
+      if (field.type === 'select' && !field.options?.includes(value)) {
         errors.push(`${field.label} must match one of the allowed options`);
       }
     }
@@ -1211,7 +1236,10 @@ export class ListingsService implements OnModuleInit {
     const normalized = Object.entries(attributes).reduce<
       Record<string, unknown>
     >((acc, [key, rawValue]) => {
-      if (rawValue == null || rawValue === '') {
+      if (
+        rawValue == null ||
+        (typeof rawValue === 'string' && !rawValue.trim())
+      ) {
         return acc;
       }
 
@@ -1464,7 +1492,11 @@ export class ListingsService implements OnModuleInit {
     }
 
     const category = await this.resolveCategory(createListingDto.categorySlug);
-    await this.validateListingSubmission(category, createListingDto.attributes);
+    const attributes = attributesForWrite(
+      category,
+      createListingDto.attributes,
+    );
+    await this.validateListingSubmission(category, attributes);
     const clientDraftKey = createListingDto.clientDraftKey?.trim() || undefined;
     const images = await this.prepareListingImages(
       user.id,
@@ -1499,7 +1531,7 @@ export class ListingsService implements OnModuleInit {
       status,
       listingPaymentMode: paymentMode,
       ...this.getLifecycleDataForStatus(status, category),
-      attributes: toJsonValue(createListingDto.attributes),
+      attributes: toJsonValue(attributes),
       sellerId: user.id,
       categoryId: category.id,
       images: images?.length
@@ -1696,9 +1728,10 @@ export class ListingsService implements OnModuleInit {
           );
         }
 
-        const attributes = this.normalizeBulkImportAttributes(
+        const attributes = attributesForWrite(
           category,
-          row.attributes,
+          this.normalizeBulkImportAttributes(category, row.attributes),
+          existing,
         );
 
         await this.validateListingSubmission(category, attributes);
@@ -2033,7 +2066,12 @@ export class ListingsService implements OnModuleInit {
     }
 
     const category = await this.resolveCategory(createListingDto.categorySlug);
-    await this.validateListingSubmission(category, createListingDto.attributes);
+    const attributes = attributesForWrite(
+      category,
+      createListingDto.attributes,
+      listing,
+    );
+    await this.validateListingSubmission(category, attributes);
     const quotaPolicy = isAdmin
       ? await this.getListingQuotaPolicy()
       : await this.getListingQuotaPolicy(user.id, category.id);
@@ -2065,7 +2103,7 @@ export class ListingsService implements OnModuleInit {
       status,
       listingPaymentMode: paymentMode,
       ...this.getLifecycleDataForStatus(status, category),
-      attributes: toJsonValue(createListingDto.attributes),
+      attributes: toJsonValue(attributes),
       categoryId: category.id,
       images: {
         deleteMany: {},
@@ -2237,12 +2275,60 @@ export class ListingsService implements OnModuleInit {
       hasAttributeFilters ||
       (query.sort !== undefined && query.sort !== 'recommended');
 
+    const candidateTake =
+      hasAttributeFilters || hasCoordinateRadius
+        ? Math.max(take * 12, 150)
+        : Math.max(take * 5, 50);
+    const priorityRules = await this.getActivePriorityRuleWeights();
+    const placements = getBoostPlacementPriority(query);
+    const scores = new Map<string, number>();
+    const score = (listing: RankedListingWithIncludes) => {
+      const cached = scores.get(listing.id);
+      if (cached !== undefined) return cached;
+
+      const value = this.getListingPriorityScore(
+        listing,
+        priorityRules,
+        placements,
+        now,
+      );
+      scores.set(listing.id, value);
+      return value;
+    };
+    const compareRank = (
+      first: RankedListingWithIncludes,
+      second: RankedListingWithIncludes,
+    ) => {
+      // Recommended is rank-first; explicit customer sorts use rank only for ties.
+      if (!query.sort || query.sort === 'recommended') {
+        return (
+          score(second) - score(first) ||
+          compareListingsByQuerySort(first, second, query)
+        );
+      }
+
+      return (
+        compareListingsByQuerySort(first, second, query) ||
+        score(second) - score(first) ||
+        (query.sort.startsWith('price_')
+          ? second.createdAt.getTime() - first.createdAt.getTime()
+          : 0)
+      );
+    };
+
     if (hasExplicitSearchFilters) {
+      // Keep a single candidate query, but rank matches before trimming the page.
       const listings = await this.prisma.listing.findMany({
         where,
         orderBy,
-        take: hasCoordinateRadius ? Math.max(take * 12, 150) : take,
-        include: listingListInclude,
+        take: candidateTake,
+        include: {
+          ...rankedListingInclude,
+          boosts: {
+            where: buildActiveBoostWhere(now).some,
+            orderBy: [{ startsAt: 'desc' as const }],
+          },
+        },
       });
 
       return this.attachSellerRatingSummaries(
@@ -2250,20 +2336,16 @@ export class ListingsService implements OnModuleInit {
           .filter((listing) =>
             listingMatchesAttributeFilters(listing, attributeFilters),
           )
+          .sort(compareRank)
           .slice(0, take)
-          .map((listing) => withoutListHeavyAttributes(listing)),
+          .map((listing) => withoutRankingTransactions(listing)),
         undefined,
         { includeAnalytics },
       );
     }
 
-    const candidateTake = hasAttributeFilters
-      ? Math.max(take * 12, 150)
-      : Math.max(take * 5, 50);
-    const priorityRules = await this.getActivePriorityRuleWeights();
     const boostedListings: RankedListingWithIncludes[] = [];
     const boostedIds = new Set<string>();
-    const placements = getBoostPlacementPriority(query);
 
     for (const placement of placements) {
       const placementBoostWhere = buildActiveBoostWhere(now, placement);
@@ -2409,26 +2491,7 @@ export class ListingsService implements OnModuleInit {
       ...reputationListings,
       ...normalListings,
     ]
-      .sort((first, second) => {
-        // Recommended is rank-first; explicit customer sorts use rank only for ties.
-        const scoreDiff =
-          this.getListingPriorityScore(second, priorityRules, placements, now) -
-          this.getListingPriorityScore(first, priorityRules, placements, now);
-
-        if (!query.sort || query.sort === 'recommended') {
-          return scoreDiff || compareListingsByQuerySort(first, second, query);
-        }
-
-        const sortDiff = compareListingsByQuerySort(first, second, query);
-
-        return (
-          sortDiff ||
-          scoreDiff ||
-          (query.sort.startsWith('price_')
-            ? second.createdAt.getTime() - first.createdAt.getTime()
-            : 0)
-        );
-      })
+      .sort(compareRank)
       .filter((listing) =>
         listingMatchesAttributeFilters(listing, attributeFilters),
       )
@@ -2566,10 +2629,6 @@ export class ListingsService implements OnModuleInit {
       updateListingDto.images,
       listing.images ?? [],
     );
-    const mergedAttributes =
-      updateListingDto.attributes === undefined
-        ? ((listing.attributes as Record<string, unknown> | null) ?? undefined)
-        : updateListingDto.attributes;
     const ownerLifecycleStatus =
       updateListingDto.status === ListingStatus.SOLD ||
       updateListingDto.status === ListingStatus.REMOVED ||
@@ -2589,7 +2648,18 @@ export class ListingsService implements OnModuleInit {
       })) ??
       (await this.resolveDraftCategory());
 
-    if (shouldResubmitForModeration) {
+    const validateFields =
+      shouldResubmitForModeration ||
+      updateListingDto.attributes !== undefined ||
+      updateListingDto.categorySlug !== undefined;
+    const mergedAttributes = validateFields
+      ? attributesForWrite(
+          lifecycleTargetCategory,
+          updateListingDto.attributes,
+          listing,
+        )
+      : undefined;
+    if (validateFields) {
       await this.validateListingSubmission(
         lifecycleTargetCategory,
         mergedAttributes,

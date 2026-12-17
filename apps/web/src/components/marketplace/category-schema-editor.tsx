@@ -40,7 +40,7 @@ function toDefinition(fields: EditableField[]) {
   return {
     fields: fields
       .map((field) => ({
-        key: slugify(field.key || field.label),
+        key: field.key.trim() || slugify(field.label),
         label: field.label.trim(),
         type: field.type,
         required: Boolean(field.required),
@@ -54,8 +54,7 @@ function toDefinition(fields: EditableField[]) {
                 .map((option) => option.trim())
                 .filter(Boolean)
             : undefined,
-      }))
-      .filter((field) => field.key && field.label),
+      })),
   };
 }
 
@@ -69,7 +68,7 @@ export function CategorySchemaEditor({
   inheritedFields?: AttributeField[];
 }) {
   const [fields, setFields] = useState<EditableField[]>(() => {
-    const source = initialFields?.length ? initialFields : inheritedFields;
+    const source = initialFields ?? inheritedFields;
     return source.length ? source.map((field) => toEditableField(field)) : [];
   });
 
@@ -155,7 +154,7 @@ export function CategorySchemaEditor({
                       {field.label.trim() || `Question ${index + 1}`}
                     </p>
                     <p className="text-xs text-[var(--muted)]">
-                      {slugify(field.key || field.label) || "key-pending"} |{" "}
+                      {field.key.trim() || slugify(field.label) || "key-pending"} |{" "}
                       {field.type}
                     </p>
                   </div>
@@ -198,6 +197,7 @@ export function CategorySchemaEditor({
                 <label className="admin-field">
                   <span className="admin-field-label">Label</span>
                   <input
+                    required
                     value={field.label}
                     onChange={(event) =>
                       updateField(field.id, { label: event.target.value })
@@ -212,7 +212,7 @@ export function CategorySchemaEditor({
                   <input
                     value={field.key}
                     onChange={(event) =>
-                      updateField(field.id, { key: slugify(event.target.value) })
+                      updateField(field.id, { key: event.target.value })
                     }
                     className="surface-input text-sm"
                     placeholder="auto-generated-from-label"
@@ -271,13 +271,11 @@ export function CategorySchemaEditor({
                   <label className="admin-field md:col-span-2">
                     <span className="admin-field-label">Dropdown options</span>
                     <textarea
+                      required
                       value={(field.options ?? []).join("\n")}
                       onChange={(event) =>
                         updateField(field.id, {
-                          options: event.target.value
-                            .split(/\r?\n/)
-                            .map((option) => option.trim())
-                            .filter(Boolean),
+                          options: event.target.value.split(/\r?\n/),
                         })
                       }
                       rows={4}

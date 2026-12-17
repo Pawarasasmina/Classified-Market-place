@@ -1,5 +1,7 @@
 "use client";
 
+import { attributeError } from "@/lib/listing-attributes";
+
 import NextImage from "next/image";
 import {
   useActionState,
@@ -309,7 +311,7 @@ function moveItem<T>(items: T[], fromIndex: number, toIndex: number) {
   return nextItems;
 }
 
-function HiddenListingInputs({ draft }: { draft: DraftState }) {
+function HiddenListingInputs({ draft, fields }: { draft: DraftState; fields: AttributeField[] }) {
   return (
     <>
       <input type="hidden" name="clientDraftKey" value={draft.clientDraftKey} />
@@ -322,13 +324,11 @@ function HiddenListingInputs({ draft }: { draft: DraftState }) {
       <input type="hidden" name="location" value={draft.location} />
       <input type="hidden" name="latitude" value={draft.latitude ?? ""} />
       <input type="hidden" name="longitude" value={draft.longitude ?? ""} />
-      {Object.entries(draft.attributes).map(([key, value]) => (
-        <input
-          key={key}
-          type="hidden"
-          name={`attribute:${key}`}
-          value={String(value)}
-        />
+      {fields.map(({ key, type }) => (
+        <span hidden key={key}>
+          <input type="hidden" name={`attributeType:${key}`} value={type} />
+          <input type="hidden" name={`attribute:${key}`} value={String(draft.attributes[key] ?? "")} />
+        </span>
       ))}
       {draft.images.map((image) => (
         <input key={image.id} type="hidden" name="image" value={image.dataUrl} />
@@ -399,9 +399,13 @@ export function SellWizard({ categories }: { categories: MarketplaceCategory[] }
     : "No category selected";
   const selectedCategoryChildCount =
     selectedCategoryNode?.nestedChildren.length ?? category?.children?.length ?? 0;
-  const categoryCanList = Boolean(category && selectedCategoryChildCount === 0);
+  const categoryCanList = Boolean(
+    category &&
+      category.slug === draft.categorySlug &&
+      category.isActive !== false &&
+      selectedCategoryChildCount === 0,
+  );
   const step = steps[stepIndex];
-  const currentStepNumber = stepIndex + 1;
   const completedChecks = [
     Boolean(categoryCanList),
     Boolean(draft.title.trim() && draft.description.trim().length >= 10),
@@ -507,20 +511,18 @@ export function SellWizard({ categories }: { categories: MarketplaceCategory[] }
 
     if (field.type === "toggle") {
       return (
-        <button
-          type="button"
-          onClick={() =>
-            updateAttribute(field.key, !(draft.attributes[field.key] === true))
-          }
-          className={`flex items-center justify-between rounded-md border px-4 py-3 text-sm font-bold ${
-            draft.attributes[field.key] === true
-              ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-strong)]"
-              : "border-[var(--line)] text-[var(--muted)]"
-          }`}
+        <select
+          value={String(draft.attributes[field.key] ?? "")}
+          onChange={(event) => {
+            const value = event.target.value;
+            updateAttribute(field.key, value === "" ? "" : value === "true");
+          }}
+          className="surface-input sell-wizard-form-control w-full text-sm"
         >
-          <span>{field.label}</span>
-          <span>{draft.attributes[field.key] === true ? "Yes" : "No"}</span>
-        </button>
+          <option value="">Select {field.label}</option>
+          <option value="true">Yes</option>
+          <option value="false">No</option>
+        </select>
       );
     }
 
@@ -529,6 +531,7 @@ export function SellWizard({ categories }: { categories: MarketplaceCategory[] }
         value={String(draft.attributes[field.key] ?? "")}
         onChange={(event) => updateAttribute(field.key, event.target.value)}
         className="surface-input sell-wizard-form-control w-full text-sm"
+        step={field.type === "number" ? "any" : undefined}
         type={field.type === "number" ? "number" : "text"}
       />
     );
@@ -536,7 +539,7 @@ export function SellWizard({ categories }: { categories: MarketplaceCategory[] }
 
   function validateStep(targetStep = stepIndex) {
     if (targetStep === 0 && !categoryCanList) {
-      return "Choose a final category or a category with listing fields.";
+      return "Choose an active category with no subcategories.";
     }
 
     if (targetStep === 1) {
@@ -548,13 +551,7 @@ export function SellWizard({ categories }: { categories: MarketplaceCategory[] }
         return "Add a short but useful description.";
       }
 
-      const missingRequiredField = category?.schema.find(
-        (field) => field.required && !String(draft.attributes[field.key] ?? "").trim()
-      );
-
-      if (missingRequiredField) {
-        return `${missingRequiredField.label} is required for this category.`;
-      }
+      return attributeError(category?.schema ?? [], draft.attributes);
     }
 
     if (targetStep === 3) {
@@ -757,14 +754,25 @@ export function SellWizard({ categories }: { categories: MarketplaceCategory[] }
         action={draftAction}
         className="hidden"
       >
-        <HiddenListingInputs draft={effectiveDraft} />
+        <HiddenListingInputs draft={effectiveDraft} fields={category?.schema ?? []} />
       </form>
 
       <form
         action={publishAction}
+        onSubmit={(event) => {
+          for (let index = 0; index < steps.length; index += 1) {
+            const error = validateStep(index);
+            if (error) {
+              event.preventDefault();
+              setStepIndex(index);
+              setStepMessage(error);
+              return;
+            }
+          }
+        }}
         className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.7fr)_22rem]"
       >
-        <HiddenListingInputs draft={effectiveDraft} />
+        <HiddenListingInputs draft={effectiveDraft} fields={category?.schema ?? []} />
 
         <section className="panel sell-wizard-shell grid h-fit gap-4 self-start">
           {stepMessage ? (

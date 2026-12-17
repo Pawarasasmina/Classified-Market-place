@@ -55,7 +55,7 @@ type BoostUpdateManyArgs = {
 
 describe('Seller boost purchase lifecycle integration', () => {
   it('activates a wallet-purchased package and expires it after its window', async () => {
-    const startsAt = new Date(Date.now() + 60_000);
+    const startsAt = new Date();
     const boostPackage = {
       id: 'package-1',
       name: 'Premium boost',
@@ -107,6 +107,7 @@ describe('Seller boost purchase lifecycle integration', () => {
     const prisma = {
       listing: {
         findUnique: jest.fn().mockResolvedValue(listing),
+        update: jest.fn(),
       },
       boostPackage: {
         findFirst: jest.fn().mockResolvedValue(boostPackage),
@@ -125,6 +126,13 @@ describe('Seller boost purchase lifecycle integration', () => {
         create: transactionCreate,
       },
       boost: {
+        findMany: jest
+          .fn()
+          .mockImplementation(() =>
+            storedBoost?.status === BoostStatus.ACTIVE
+              ? [{ listingId: listing.id, endsAt: storedBoost.endsAt }]
+              : [],
+          ),
         findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockImplementation(({ data }: BoostCreateArgs) => {
           storedBoost = {
@@ -145,7 +153,13 @@ describe('Seller boost purchase lifecycle integration', () => {
     prisma.$transaction.mockImplementation(
       (callback: (tx: never) => Promise<unknown>) => callback(prisma as never),
     );
-    const boostsService = new BoostsService(prisma as never, {} as never);
+    const assertApprovedSeller = jest.fn().mockResolvedValue(undefined);
+    const boostsService = new BoostsService(
+      prisma as never,
+      {} as never,
+      undefined,
+      { assertApprovedSeller } as never,
+    );
     const expirationService = new BoostExpirationService(prisma as never);
 
     const purchasedBoost = (await boostsService.createForListing(
@@ -158,6 +172,7 @@ describe('Seller boost purchase lifecycle integration', () => {
       },
     )) as unknown as StoredBoost & { payment: { provider: string } };
 
+    expect(assertApprovedSeller).toHaveBeenCalledWith(listing.sellerId);
     expect(purchasedBoost).toMatchObject({
       id: 'boost-1',
       status: BoostStatus.ACTIVE,
@@ -170,7 +185,20 @@ describe('Seller boost purchase lifecycle integration', () => {
     const transactionCall = transactionCreate.mock.calls[0]?.[0];
     expect(transactionCall?.data.type).toBe(TransactionType.BOOST_PURCHASE);
     expect(transactionCall?.data.status).toBe(TransactionStatus.SUCCEEDED);
-    expect(walletLedgerCreate).toHaveBeenCalled();
+    expect(walletLedgerCreate).toHaveBeenCalledTimes(1);
+    expect(prisma.walletAccount.update).toHaveBeenCalledWith({
+      where: { id: wallet.id },
+      data: { balance: new Prisma.Decimal(65) },
+    });
+    expect(prisma.listing.update).toHaveBeenCalledWith({
+      where: { id: listing.id },
+      data: { boostedUntil: purchasedBoost.endsAt, boostPriority: 1 },
+    });
+    await expect(
+      expirationService.expireEndedBoosts(
+        new Date(purchasedBoost.endsAt.getTime() - 1),
+      ),
+    ).resolves.toEqual({ count: 0 });
 
     await expect(
       expirationService.expireEndedBoosts(

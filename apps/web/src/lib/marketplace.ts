@@ -2120,7 +2120,7 @@ export function mapCategory(category: ApiCategory): MarketplaceCategory {
   const apiFields = category.schemaDefinition?.fields ?? [];
 
   const schema =
-    apiFields.length > 0
+    category.schemaDefinition?.fields != null
       ? apiFields.map((field) => {
           const fallback = presetFields.get(field.key);
 
@@ -2128,8 +2128,8 @@ export function mapCategory(category: ApiCategory): MarketplaceCategory {
             key: field.key,
             label: field.label ?? fallback?.label ?? humanizeLabel(field.key),
             type: toAttributeFieldType(field.type ?? fallback?.type),
-            options: field.options ?? fallback?.options,
-            required: field.required ?? fallback?.required ?? false,
+            options: field.options ?? undefined,
+            required: field.required ?? false,
             placeholder: field.placeholder ?? fallback?.placeholder,
           };
         })

@@ -9,6 +9,7 @@ import {
   NotificationType,
   OfferStatus,
 } from '@prisma/client';
+import type { MessagingEncryptionService } from './messaging-encryption.service';
 import { MessagingService } from './messaging.service';
 
 describe('MessagingService', () => {
@@ -59,6 +60,7 @@ describe('MessagingService', () => {
       },
       $transaction: jest.fn(async (operations: unknown[]) => operations),
     };
+    type Decrypt = MessagingEncryptionService['decrypt'];
     const encryption = {
       encrypt: jest.fn(() => ({
         encryptedBody: 'encrypted',
@@ -66,7 +68,7 @@ describe('MessagingService', () => {
         encryptionIv: 'iv',
         encryptionAuthTag: 'tag',
       })),
-      decrypt: jest.fn(() => ({
+      decrypt: jest.fn<ReturnType<Decrypt>, Parameters<Decrypt>>(() => ({
         body: 'Decrypted body',
         payload: null,
       })),
@@ -654,8 +656,8 @@ describe('MessagingService', () => {
       include: expect.any(Object),
     });
     expect(result.scope).toBe('everyone');
-    expect(result.message.deletedAt).toEqual(expect.any(Date));
-    expect(result.message.body).toBe('This message was deleted');
+    expect(result.message?.deletedAt).toBeInstanceOf(Date);
+    expect(result.message?.body).toBe('This message was deleted');
   });
 
   it('does not allow deleting a message for everyone after the time window expires', async () => {

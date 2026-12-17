@@ -59,6 +59,74 @@ function hasSchemaFields(value: Record<string, unknown> | undefined) {
   return Array.isArray(fields) && fields.length > 0;
 }
 
+function validateSchema(schema?: Record<string, unknown>, prefix = '') {
+  if (schema === undefined) return;
+  if (!Array.isArray(schema?.fields)) {
+    throw new BadRequestException(
+      prefix + 'Expected a list of category fields',
+    );
+  }
+  const keys = new Set<string>();
+  for (const item of schema.fields as unknown[]) {
+    const field = item as Record<string, unknown>;
+    const key = field?.key;
+    if (
+      typeof key !== 'string' ||
+      !key.trim() ||
+      key !== key.trim() ||
+      key === '__photos' ||
+      key in Object.prototype ||
+      typeof field.label !== 'string' ||
+      !field.label.trim()
+    ) {
+      throw new BadRequestException(
+        prefix + 'Each field needs a valid key and label',
+      );
+    }
+    if (keys.has(key))
+      throw new BadRequestException(prefix + 'Duplicate field ' + key);
+    keys.add(key);
+    if (
+      typeof field.type !== 'string' ||
+      !['number', 'text', 'select', 'toggle'].includes(field.type) ||
+      (field.required !== undefined && typeof field.required !== 'boolean')
+    ) {
+      throw new BadRequestException(
+        prefix + 'Invalid type or required flag for ' + key,
+      );
+    }
+    if (field.type === 'select') {
+      const options = field.options;
+      if (
+        !Array.isArray(options) ||
+        !options.length ||
+        options.some(
+          (v: unknown) => typeof v !== 'string' || !v.trim() || v !== v.trim(),
+        ) ||
+        new Set(options).size !== options.length
+      ) {
+        throw new BadRequestException(
+          prefix + 'Provide unique, non-empty options for ' + key,
+        );
+      }
+    }
+  }
+}
+
+function createsCycle(
+  id: string,
+  parentId: string | null,
+  parents: Map<string, string | null>,
+) {
+  const seen = new Set([id]);
+  while (parentId) {
+    if (seen.has(parentId)) return true;
+    seen.add(parentId);
+    parentId = parents.get(parentId) ?? null;
+  }
+  return false;
+}
+
 @Injectable()
 export class CategoriesService implements OnModuleInit {
   constructor(private readonly prisma: PrismaService) {}
@@ -169,6 +237,7 @@ export class CategoriesService implements OnModuleInit {
   }
 
   async create(dto: CreateCategoryDto) {
+    validateSchema(dto.schemaDefinition);
     const slug = slugify(dto.slug ?? dto.name);
 
     if (!slug) {
@@ -200,6 +269,7 @@ export class CategoriesService implements OnModuleInit {
   }
 
   async update(slug: string, dto: UpdateCategoryDto) {
+    validateSchema(dto.schemaDefinition);
     const category = await this.prisma.category.findUnique({ where: { slug } });
 
     if (!category) {
@@ -212,14 +282,20 @@ export class CategoriesService implements OnModuleInit {
         ? undefined
         : await this.resolveParentId(dto.parentSlug);
 
-    if (parentId === category.id) {
-      throw new BadRequestException('A category cannot be its own parent');
+    if (parentId) {
+      const rows = await this.prisma.category.findMany({
+        select: { id: true, parentId: true },
+      });
+      if (
+        createsCycle(
+          category.id,
+          parentId,
+          new Map(rows.map((c) => [c.id, c.parentId])),
+        )
+      ) {
+        throw new BadRequestException('A category cannot be its own ancestor');
+      }
     }
-
-    const inheritedSchemaDefinition =
-      parentId && dto.schemaDefinition === undefined
-        ? await this.getInheritedSchemaDefinition(parentId)
-        : undefined;
 
     return this.prisma.category.update({
       where: { id: category.id },
@@ -228,9 +304,7 @@ export class CategoriesService implements OnModuleInit {
         slug: nextSlug,
         description: dto.description,
         imageUrl: dto.imageUrl,
-        schemaDefinition: toJsonValue(
-          dto.schemaDefinition ?? inheritedSchemaDefinition,
-        ),
+        schemaDefinition: toJsonValue(dto.schemaDefinition),
         parentId,
         listingExpiryDays: dto.listingExpiryDays,
         sortOrder: dto.sortOrder,
@@ -279,6 +353,7 @@ export class CategoriesService implements OnModuleInit {
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
     });
 
+    const parents = new Map(existingCategories.map((c) => [c.id, c.parentId]));
     const categoriesBySlug = new Map(
       existingCategories.map((category) => [category.slug, category]),
     );
@@ -327,10 +402,10 @@ export class CategoriesService implements OnModuleInit {
           continue;
         }
 
+        const existing = categoriesBySlug.get(row.slug);
         const parentId = parentResolution.parentSlug
           ? (categoriesBySlug.get(parentResolution.parentSlug)?.id ?? null)
-          : null;
-        const existing = categoriesBySlug.get(row.slug);
+          : (existing?.parentId ?? null);
 
         if (existing) {
           const schemaUpdate = await this.resolveBulkSchemaDefinition({
@@ -345,9 +420,9 @@ export class CategoriesService implements OnModuleInit {
             continue;
           }
 
-          if (parentId && parentId === existing.id) {
+          if (createsCycle(existing.id, parentId, parents)) {
             errors.push(
-              `Row ${row.rowNumber}: "${row.name}" cannot be its own parent.`,
+              `Row ${row.rowNumber}: "${row.name}" cannot be its own ancestor.`,
             );
             pendingRows.splice(index, 1);
             progressed = true;
@@ -379,6 +454,7 @@ export class CategoriesService implements OnModuleInit {
             },
           });
 
+          parents.set(updated.id, updated.parentId);
           categoriesBySlug.set(updated.slug, updated);
           categoriesByName.set(updated.name.trim().toLowerCase(), updated);
           summary.updated += 1;
@@ -412,6 +488,7 @@ export class CategoriesService implements OnModuleInit {
           },
         });
 
+        parents.set(created.id, created.parentId);
         categoriesBySlug.set(created.slug, created);
         categoriesByName.set(created.name.trim().toLowerCase(), created);
         importedNameToSlug.set(created.name.trim().toLowerCase(), created.slug);
@@ -468,6 +545,7 @@ export class CategoriesService implements OnModuleInit {
   }
 
   private normalizeBulkRow(row: BulkCategoryImportRowDto, index: number) {
+    validateSchema(row.schemaDefinition, `Row ${index + 2}: `);
     const name = row.name?.trim();
     const slug = slugify(row.slug ?? row.name);
 

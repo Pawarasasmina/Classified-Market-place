@@ -653,33 +653,7 @@ describe('ListingsService normal-user posting', () => {
       transactions: [],
     };
 
-    prisma.listing.findMany.mockImplementation(
-      ({
-        where,
-        orderBy,
-      }: {
-        where: {
-          boosts?: { some?: { placement?: BoostPlacement } };
-          transactions?: unknown;
-          AND?: unknown;
-        };
-        orderBy?: unknown;
-      }) => {
-        if (where.boosts?.some?.placement === BoostPlacement.TOP_LISTING) {
-          return Promise.resolve([boostedListing]);
-        }
-
-        if (where.boosts || where.transactions || where.AND) {
-          return Promise.resolve([]);
-        }
-
-        if (Array.isArray(orderBy)) {
-          return Promise.resolve([]);
-        }
-
-        return Promise.resolve([cheaperListing]);
-      },
-    );
+    prisma.listing.findMany.mockResolvedValue([boostedListing, cheaperListing]);
 
     await expect(
       service.findAll({ take: 2, sort: 'price_asc' }),
@@ -705,33 +679,10 @@ describe('ListingsService normal-user posting', () => {
       transactions: [],
     };
 
-    prisma.listing.findMany.mockImplementation(
-      ({
-        where,
-        orderBy,
-      }: {
-        where: {
-          boosts?: { some?: { placement?: BoostPlacement } };
-          transactions?: unknown;
-          AND?: unknown;
-        };
-        orderBy?: unknown;
-      }) => {
-        if (where.boosts?.some?.placement === BoostPlacement.TOP_LISTING) {
-          return Promise.resolve([olderBoostedListing]);
-        }
-
-        if (where.boosts || where.transactions || where.AND) {
-          return Promise.resolve([]);
-        }
-
-        if (Array.isArray(orderBy)) {
-          return Promise.resolve([]);
-        }
-
-        return Promise.resolve([newerListing]);
-      },
-    );
+    prisma.listing.findMany.mockResolvedValue([
+      olderBoostedListing,
+      newerListing,
+    ]);
 
     await expect(
       service.findAll({ take: 2, sort: 'newest' }),
@@ -765,32 +716,10 @@ describe('ListingsService normal-user posting', () => {
       },
     };
 
-    prisma.listing.findMany.mockImplementation(
-      ({
-        where,
-        orderBy,
-      }: {
-        where: {
-          boosts?: { some?: { placement?: BoostPlacement } };
-          AND?: unknown;
-        };
-        orderBy?: unknown;
-      }) => {
-        if (where.boosts?.some?.placement === BoostPlacement.TOP_LISTING) {
-          return Promise.resolve([filteredBoostedListing]);
-        }
-
-        if (where.boosts || where.AND) {
-          return Promise.resolve([]);
-        }
-
-        if (Array.isArray(orderBy)) {
-          return Promise.resolve([filteredVipListing]);
-        }
-
-        return Promise.resolve([]);
-      },
-    );
+    prisma.listing.findMany.mockResolvedValue([
+      filteredVipListing,
+      filteredBoostedListing,
+    ]);
 
     await expect(
       service.findAll({
@@ -822,17 +751,19 @@ describe('ListingsService normal-user posting', () => {
       ],
     };
 
-    expect(prisma.listing.findMany).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        where: expect.objectContaining(sharedFilteredWhere),
-      }),
+    expect(prisma.listing.findMany).toHaveBeenCalledTimes(1);
+    const [request] = prisma.listing.findMany.mock.calls[0] as [unknown];
+    expect(request).toMatchObject({
+      where: sharedFilteredWhere,
+      include: { boosts: { where: { status: BoostStatus.ACTIVE } } },
+    });
+    expect(request).toHaveProperty(
+      'include.boosts.where.startsAt.lte',
+      expect.any(Date),
     );
-    expect(prisma.listing.findMany).toHaveBeenNthCalledWith(
-      11,
-      expect.objectContaining({
-        where: expect.objectContaining(sharedFilteredWhere),
-      }),
+    expect(request).toHaveProperty(
+      'include.boosts.where.endsAt.gt',
+      expect.any(Date),
     );
   });
 
@@ -866,32 +797,10 @@ describe('ListingsService normal-user posting', () => {
         },
       };
 
-      prisma.listing.findMany.mockImplementation(
-        ({
-          where,
-          orderBy,
-        }: {
-          where: {
-            boosts?: { some?: { placement?: BoostPlacement } };
-            AND?: unknown;
-          };
-          orderBy?: unknown;
-        }) => {
-          if (where.boosts?.some?.placement === BoostPlacement.TOP_LISTING) {
-            return Promise.resolve([filteredBoostedListing]);
-          }
-
-          if (where.boosts || where.AND) {
-            return Promise.resolve([]);
-          }
-
-          if (Array.isArray(orderBy)) {
-            return Promise.resolve([filteredVipListing]);
-          }
-
-          return Promise.resolve([]);
-        },
-      );
+      prisma.listing.findMany.mockResolvedValue([
+        filteredBoostedListing,
+        filteredVipListing,
+      ]);
 
       const results = await service.findAll({
         search: 'phone',
@@ -903,7 +812,9 @@ describe('ListingsService normal-user posting', () => {
         take: 2,
       });
 
+      expect(results).toHaveLength(2);
       expect(results[0]).toMatchObject({ id: expectedFirstId });
+      expect(results[0]).not.toHaveProperty('transactions');
     },
   );
 
@@ -934,32 +845,7 @@ describe('ListingsService normal-user posting', () => {
         },
       };
 
-      prisma.listing.findMany.mockImplementation(
-        ({
-          where,
-          orderBy,
-        }: {
-          where: {
-            boosts?: { some?: { placement?: BoostPlacement } };
-            AND?: unknown;
-          };
-          orderBy?: unknown;
-        }) => {
-          if (where.boosts?.some?.placement === BoostPlacement.TOP_LISTING) {
-            return Promise.resolve([boostedListing]);
-          }
-
-          if (where.boosts || where.AND) {
-            return Promise.resolve([]);
-          }
-
-          if (Array.isArray(orderBy)) {
-            return Promise.resolve([vipListing]);
-          }
-
-          return Promise.resolve([]);
-        },
-      );
+      prisma.listing.findMany.mockResolvedValue([vipListing, boostedListing]);
 
       await expect(
         service.findAll({
@@ -975,6 +861,37 @@ describe('ListingsService normal-user posting', () => {
       ]);
     },
   );
+
+  it('filters radius and attributes before ranking a one-item page', async () => {
+    const local = {
+      latitude: 6.93,
+      longitude: 79.85,
+      createdAt: new Date('2026-05-24T00:00:00Z'),
+      attributes: { brand: 'Dell' },
+      boosts: [{ placement: BoostPlacement.TOP_LISTING }],
+      transactions: [],
+    };
+    const candidates = [
+      { ...local, id: 'far', latitude: 7.3 },
+      { ...local, id: 'wrong-brand', attributes: { brand: 'Lenovo' } },
+      { ...local, id: 'ordinary', boosts: [] },
+      { ...local, id: 'promoted' },
+    ];
+    prisma.listing.findMany.mockImplementation(({ take }: { take: number }) =>
+      Promise.resolve(candidates.slice(0, take)),
+    );
+
+    await expect(
+      service.findAll({
+        centerLatitude: local.latitude,
+        centerLongitude: local.longitude,
+        radiusKilometers: 5,
+        attributeFilters: JSON.stringify({ brand: 'Dell' }),
+        sort: 'recommended',
+        take: 1,
+      }),
+    ).resolves.toMatchObject([{ id: 'promoted' }]);
+  });
 
   it('requires a valid active boost date range before a listing can affect ranking', async () => {
     const normalListing = {

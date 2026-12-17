@@ -1,5 +1,7 @@
 "use client";
 
+import { attributeError, parseAttributes } from "@/lib/listing-attributes";
+
 import {
   useActionState,
   useMemo,
@@ -70,6 +72,7 @@ export function ListingForm({ categories, listing }: ListingFormProps) {
       src,
     })),
   );
+  const [fieldError, setFieldError] = useState<string | null>(null);
   const [imageMessage, setImageMessage] = useState("");
   const [draggingImageId, setDraggingImageId] = useState<string | null>(null);
   const [isImageDropActive, setIsImageDropActive] = useState(false);
@@ -193,7 +196,21 @@ export function ListingForm({ categories, listing }: ListingFormProps) {
   }
 
   return (
-    <form action={formAction} className="panel grid gap-6">
+    <form
+      action={formAction}
+      className="panel grid gap-6"
+      onSubmit={(event) => {
+        const hasChildren = category?.children?.length || categories.some(
+          (item) => item.isActive !== false && item.parentSlug === categorySlug,
+        );
+        const error =
+          !category || category.slug !== categorySlug || category.isActive === false || hasChildren
+            ? "Choose an active category with no subcategories."
+            : attributeError(category.schema, parseAttributes(new FormData(event.currentTarget)));
+        setFieldError(error);
+        if (error) event.preventDefault();
+      }}
+    >
       {listing ? (
         <input type="hidden" name="listingId" value={listing.id} />
       ) : null}
@@ -316,18 +333,27 @@ export function ListingForm({ categories, listing }: ListingFormProps) {
       {category?.schema.length ? (
         <div className="grid gap-4 border-t border-[var(--line)] pt-5 sm:grid-cols-2">
           {category.schema.map((field) => {
-            const defaultValue = listing?.attributes[field.key];
+            const defaultValue = listing?.categorySlug === categorySlug
+              ? listing.attributes[field.key]
+              : undefined;
+            const retired = field.type === "select" && defaultValue != null &&
+              !field.options?.includes(String(defaultValue));
 
             return (
-              <label key={field.key} className="space-y-2">
-                <span className="text-sm font-bold">{field.label}</span>
+              <label key={`${categorySlug}:${field.key}`} className="space-y-2">
+                <input type="hidden" name={`attributeType:${field.key}`} value={field.type} />
+                <span className="text-sm font-bold">{field.label}{field.required ? " *" : ""}</span>
                 {field.type === "select" ? (
                   <select
+                    required={field.required}
                     name={`attribute:${field.key}`}
                     defaultValue={String(defaultValue ?? "")}
                     className="surface-input w-full text-sm"
                   >
                     <option value="">Select</option>
+                    {retired ? (
+                      <option value={String(defaultValue)}>{String(defaultValue)} (no longer available)</option>
+                    ) : null}
                     {field.options?.map((option) => (
                       <option key={option} value={option}>
                         {option}
@@ -336,17 +362,21 @@ export function ListingForm({ categories, listing }: ListingFormProps) {
                   </select>
                 ) : field.type === "toggle" ? (
                   <select
+                    required={field.required}
                     name={`attribute:${field.key}`}
-                    defaultValue={defaultValue === true ? "true" : "false"}
+                    defaultValue={String(defaultValue ?? "")}
                     className="surface-input w-full text-sm"
                   >
+                    <option value="">Select</option>
                     <option value="false">No</option>
                     <option value="true">Yes</option>
                   </select>
                 ) : (
                   <input
+                    required={field.required}
                     name={`attribute:${field.key}`}
                     defaultValue={String(defaultValue ?? "")}
+                    step={field.type === "number" ? "any" : undefined}
                     type={field.type === "number" ? "number" : "text"}
                     className="surface-input w-full text-sm"
                     placeholder={field.placeholder}
@@ -484,9 +514,9 @@ export function ListingForm({ categories, listing }: ListingFormProps) {
         ) : null}
       </div>
 
-      {state.message ? (
+      {fieldError || state.message ? (
         <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
-          {state.message}
+          {fieldError || state.message}
         </p>
       ) : null}
 

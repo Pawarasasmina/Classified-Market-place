@@ -1,6 +1,8 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { parseAttributes } from "@/lib/listing-attributes";
+
+import { revalidatePath, updateTag } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { assignableUserRoles } from "@/lib/admin-permissions";
@@ -687,33 +689,6 @@ function getActionMessage(error: unknown, fallback: string) {
   return fallback;
 }
 
-function parseAttributes(formData: FormData) {
-  const attributes: Record<string, unknown> = {};
-
-  for (const [key, value] of formData.entries()) {
-    if (!key.startsWith("attribute:") || typeof value !== "string") {
-      continue;
-    }
-
-    const trimmed = value.trim();
-
-    if (!trimmed) {
-      continue;
-    }
-
-    const attributeKey = key.replace("attribute:", "");
-
-    if (trimmed === "true" || trimmed === "false") {
-      attributes[attributeKey] = trimmed === "true";
-    } else if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
-      attributes[attributeKey] = Number(trimmed);
-    } else {
-      attributes[attributeKey] = trimmed;
-    }
-  }
-
-  return attributes;
-}
 
 function parseImages(formData: FormData, title: string) {
   const imageValues = formData.getAll("image");
@@ -833,7 +808,7 @@ function parseCategorySchemaDefinition(formData: FormData) {
           : undefined;
 
         if (!key || !label) {
-          continue;
+          throw new Error("Each question needs a key and label.");
         }
 
         fields.push({
@@ -852,7 +827,7 @@ function parseCategorySchemaDefinition(formData: FormData) {
 
     return { fields };
   } catch {
-    return undefined;
+    throw new Error("Check the question keys and labels before saving.");
   }
 }
 
@@ -1182,7 +1157,7 @@ export async function createListingAction(
   }
 
   const { accessToken } = await requireSessionContext("/sell");
-  let redirectPath = "/my-listings?listing=submitted";
+  const redirectPath = "/my-listings?listing=submitted";
 
   try {
     const payload = {
@@ -2659,6 +2634,7 @@ export async function createCategoryAction(
     };
   }
 
+  updateTag("marketplace-categories");
   revalidatePath("/admin");
   revalidatePath(returnTo);
   return { message: "Category saved." };
@@ -2704,6 +2680,7 @@ export async function bulkImportCategoriesAction(
 
   try {
     const result = await bulkImportCategories(accessToken, parsed.data);
+    updateTag("marketplace-categories");
 
     revalidatePath("/admin");
     revalidatePath("/admin/categories");
@@ -2861,6 +2838,7 @@ export async function updateCategoryAction(formData: FormData) {
     );
   }
 
+  updateTag("marketplace-categories");
   revalidatePath("/admin");
   revalidatePath(returnTo);
   redirect(withQueryParam(returnTo, { category: "updated" }));
@@ -2889,6 +2867,7 @@ export async function deleteCategoryAction(formData: FormData) {
     );
   }
 
+  updateTag("marketplace-categories");
   revalidatePath("/admin");
   revalidatePath(returnTo);
   redirect(withQueryParam(returnTo, { category: "deleted" }));
