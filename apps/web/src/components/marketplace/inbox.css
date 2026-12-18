@@ -540,12 +540,6 @@
     left: auto;
     right: 100%;
   }
-  @media (hover: hover) and (pointer: fine) {
-    & .im-stack:not(:hover, :focus-within) .im-options[aria-expanded="false"] {
-      opacity: 0;
-      pointer-events: none;
-    }
-  }
   & .im-offer {
     width: 260px;
     max-width: 100%;
