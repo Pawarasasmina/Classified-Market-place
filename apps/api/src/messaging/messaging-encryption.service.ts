@@ -35,6 +35,11 @@ export class MessagingEncryptionService {
       }
     }
 
+    if (this.configService.get<string>('NODE_ENV') === 'production') {
+      throw new Error(
+        'MESSAGE_ENCRYPTION_KEY must decode to 32 bytes in production',
+      );
+    }
     return null;
   }
 
@@ -55,6 +60,12 @@ export class MessagingEncryptionService {
       this.hashSecret('dev-secret'),
     ];
     const configuredKey = this.getConfiguredKey();
+    for (const previous of (
+      this.configService.get<string>('MESSAGE_ENCRYPTION_PREVIOUS_KEYS') ?? ''
+    ).split(',')) {
+      const key = Buffer.from(previous.trim(), 'base64');
+      if (key.length === 32) keys.push(key);
+    }
     const seen = new Set<string>();
 
     if (configuredKey) {

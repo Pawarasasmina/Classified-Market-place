@@ -39,6 +39,7 @@ const messageInclude = {
 } as const;
 
 const conversationInclude = {
+  _count: { select: { messages: true } },
   listing: {
     include: {
       category: true,
@@ -94,6 +95,38 @@ const deleteForEveryoneWindowMs = 15 * 60 * 1000;
 type ConversationWithSummary = Prisma.ConversationGetPayload<{
   include: typeof conversationInclude;
 }>;
+
+// Concurrent opens in older clients could leave an extra automatic listing card.
+// Keep every thread with user activity, even if two older histories exist.
+function visibleThreads(rows: ConversationWithSummary[]) {
+  if (rows.length < 2) return rows;
+  const primary = new Map<string, ConversationWithSummary>();
+  const key = (row: ConversationWithSummary) =>
+    JSON.stringify([
+      row.listingId,
+      ...row.participants.map((p) => p.userId).sort(),
+    ]);
+  const starterOnly = (row: ConversationWithSummary) =>
+    row._count.messages === 0 ||
+    (row._count.messages === 1 &&
+      row.messages[0]?.type === MessageType.LISTING_CARD);
+
+  for (const row of rows) {
+    if (!row.listingId || row.participants.length !== 2) continue;
+    const pair = key(row);
+    const current = primary.get(pair);
+    if (!current || (starterOnly(current) && !starterOnly(row))) {
+      primary.set(pair, row);
+    }
+  }
+  return rows.filter(
+    (row) =>
+      !row.listingId ||
+      row.participants.length !== 2 ||
+      primary.get(key(row)) === row ||
+      !starterOnly(row),
+  );
+}
 type ConversationWithDetails = Prisma.ConversationGetPayload<{
   include: typeof conversationDetailInclude;
 }>;
@@ -116,6 +149,37 @@ function asRecord(value: unknown) {
 function normalizeOptionalText(value?: string | null) {
   const trimmed = value?.trim();
   return trimmed ? trimmed : null;
+}
+
+function validAttachment(type: MessageType, value: string) {
+  if (value.length <= 2048 && /^https:\/\//i.test(value)) {
+    try {
+      return Boolean(new URL(value).hostname);
+    } catch {
+      return false;
+    }
+  }
+  const match =
+    /^data:(image\/(?:jpeg|png|webp)|application\/pdf);base64,([A-Za-z0-9+/]+={0,2})$/.exec(
+      value,
+    );
+  if (!match || match[2].length > 699052) return false;
+  const bytes = Buffer.from(match[2], 'base64');
+  if (bytes.length > 524288 || bytes.toString('base64') !== match[2])
+    return false;
+  if (type === 'FILE')
+    return (
+      match[1] === 'application/pdf' &&
+      bytes.subarray(0, 5).toString() === '%PDF-'
+    );
+  const header = bytes.subarray(0, 12).toString('hex');
+  return match[1] === 'image/png'
+    ? header.startsWith('89504e470d0a1a0a')
+    : match[1] === 'image/jpeg'
+      ? header.startsWith('ffd8ff')
+      : match[1] === 'image/webp' &&
+        header.startsWith('52494646') &&
+        header.endsWith('57454250');
 }
 
 @Injectable()
@@ -205,7 +269,7 @@ export class MessagingService {
         encryptionIv: message.encryptionIv,
         encryptionAuthTag: message.encryptionAuthTag,
       });
-    } catch (error) {
+    } catch {
       this.logger.warn(`Could not decrypt message ${message.id}`);
 
       return {
@@ -236,7 +300,6 @@ export class MessagingService {
       typeof record.url === 'string'
     ) {
       return {
-        ...record,
         url: this.getCompactImageUrl(record.url),
       };
     }
@@ -305,12 +368,13 @@ export class MessagingService {
   private async findExactConversation(
     participantIds: string[],
     listingId?: string | null,
+    db: Prisma.TransactionClient = this.prisma,
   ) {
     if (participantIds.length < 2) {
       return null;
     }
 
-    const conversations = await this.prisma.conversation.findMany({
+    const conversations = await db.conversation.findMany({
       where: {
         listingId: listingId ?? null,
         AND: participantIds.map((participantId) => ({
@@ -321,18 +385,19 @@ export class MessagingService {
           },
         })),
       },
+      orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
       include: conversationInclude,
     });
 
     return (
-      conversations.find(
+      visibleThreads(conversations).find(
         (conversation) =>
           conversation.participants.length === participantIds.length,
       ) ?? null
     );
   }
 
-  private async assertParticipant(conversationId: string, userId: string) {
+  async assertParticipant(conversationId: string, userId: string) {
     const participant = await this.prisma.conversationParticipant.findUnique({
       where: {
         conversationId_userId: {
@@ -461,9 +526,6 @@ export class MessagingService {
       currentUserId,
       otherParticipants.map((participant) => participant.userId),
     );
-    const protectedByStaff = otherParticipants.some((participant) =>
-      isStaffRole(participant.user.role),
-    );
     const blockedByMe = otherParticipants.some((participant) =>
       blockMap.blockedByMe.has(participant.userId),
     );
@@ -471,7 +533,7 @@ export class MessagingService {
       blockMap.blockedByOther.has(participant.userId),
     );
 
-    if (!protectedByStaff && blockedByMe) {
+    if (blockedByMe) {
       return {
         blockedByMe,
         blockedByOther,
@@ -481,7 +543,7 @@ export class MessagingService {
       };
     }
 
-    if (!protectedByStaff && blockedByOther) {
+    if (blockedByOther) {
       return {
         blockedByMe,
         blockedByOther,
@@ -616,45 +678,42 @@ export class MessagingService {
     });
   }
 
-  private async createListingCardMessage(
-    conversationId: string,
+  private listingCardData(
     senderId: string,
     listing: NonNullable<ConversationWithDetails['listing']>,
     participantIds: string[],
-  ) {
+  ): Prisma.MessageUncheckedCreateWithoutConversationInput {
     const payload = {
       kind: 'listing_card',
       listing: this.getListingSummary(listing),
     };
     const encrypted = this.encryption.encrypt(null, payload);
 
-    await this.prisma.message.create({
-      data: {
-        conversationId,
-        senderId,
-        type: MessageType.LISTING_CARD,
-        encryptedBody: encrypted.encryptedBody,
-        encryptedPayload: encrypted.encryptedPayload,
-        encryptionIv: encrypted.encryptionIv,
-        encryptionAuthTag: encrypted.encryptionAuthTag,
-        listingId: listing.id,
-        readReceipts: {
-          create: participantIds.map((participantId) => ({
-            userId: participantId,
-          })),
-        },
+    return {
+      senderId,
+      type: MessageType.LISTING_CARD,
+      encryptedBody: encrypted.encryptedBody,
+      encryptedPayload: encrypted.encryptedPayload,
+      encryptionIv: encrypted.encryptionIv,
+      encryptionAuthTag: encrypted.encryptionAuthTag,
+      listingId: listing.id,
+      readReceipts: {
+        create: participantIds.map((participantId) => ({
+          userId: participantId,
+        })),
       },
-    });
+    };
   }
 
-  private async createSystemMessage(
+  private createSystemMessage(
+    update: Prisma.PrismaPromise<MessageWithDetails>,
     conversationId: string,
     senderId: string,
     body: string,
     payload?: Record<string, unknown> | null,
   ) {
     const encrypted = this.encryption.encrypt(body, payload ?? null);
-    const systemMessage = await this.prisma.message.create({
+    const systemMessage = this.prisma.message.create({
       data: {
         conversationId,
         senderId,
@@ -672,7 +731,9 @@ export class MessagingService {
       include: messageInclude,
     });
 
-    await this.prisma.$transaction([
+    return this.prisma.$transaction([
+      update,
+      systemMessage,
       this.prisma.conversation.update({
         where: { id: conversationId },
         data: {
@@ -703,8 +764,6 @@ export class MessagingService {
         },
       }),
     ]);
-
-    return systemMessage;
   }
 
   private validateMessageInput(
@@ -731,7 +790,13 @@ export class MessagingService {
         throw new ForbiddenException('Only buyers can send offers');
       }
 
-      if (!dto.offerAmount || dto.offerAmount <= 0) {
+      if (
+        !Number.isFinite(dto.offerAmount) ||
+        !dto.offerAmount ||
+        dto.offerAmount <= 0 ||
+        dto.offerAmount >= 1e10 ||
+        Number(dto.offerAmount.toFixed(2)) !== dto.offerAmount
+      ) {
         throw new BadRequestException('Offer amount must be greater than zero');
       }
     }
@@ -740,11 +805,10 @@ export class MessagingService {
       const payload = asRecord(dto.payload);
       const url = typeof payload?.url === 'string' ? payload.url.trim() : '';
 
-      if (!url) {
+      if (!validAttachment(dto.type, url))
         throw new BadRequestException(
-          `${dto.type === MessageType.IMAGE ? 'Image' : 'File'} messages require a URL in the payload.`,
+          'Use HTTPS or a supported attachment up to 512 KB',
         );
-      }
     }
   }
 
@@ -800,20 +864,24 @@ export class MessagingService {
         participants: {
           some: {
             userId,
-            archivedAt: archived ? { not: null } : null,
           },
         },
       },
-      orderBy: {
-        updatedAt: 'desc',
-      },
+      orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
       include: conversationInclude,
     });
 
     return Promise.all(
-      conversations.map((conversation) =>
-        this.serializeConversation(conversation, userId),
-      ),
+      visibleThreads(conversations)
+        .filter(
+          (row) =>
+            Boolean(
+              row.participants.find((p) => p.userId === userId)?.archivedAt,
+            ) === archived,
+        )
+        .map((conversation) =>
+          this.serializeConversation(conversation, userId),
+        ),
     );
   }
 
@@ -877,6 +945,11 @@ export class MessagingService {
         throw new NotFoundException('Listing not found');
       }
 
+      if (directParticipant && directParticipant.id !== listing.sellerId) {
+        throw new ForbiddenException(
+          'Listing chats are limited to buyer and seller',
+        );
+      }
       participantIds.add(listing.sellerId);
 
       const exactParticipantIds = [...participantIds];
@@ -957,37 +1030,86 @@ export class MessagingService {
       }
     }
 
-    const created = await this.prisma.conversation.create({
-      data: {
-        listingId: dto.listingId,
-        participants: {
-          create: [...participantIds].map((participantId) => ({
-            userId: participantId,
-          })),
-        },
+    const ids = [...participantIds].sort();
+    const conversation = await this.prisma.$transaction(
+      async (tx) => {
+        // Serialize only first opens for this exact pair, across tabs and API processes.
+        const key = JSON.stringify(['chat', dto.listingId ?? null, ...ids]);
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+        const existing = await this.findExactConversation(
+          ids,
+          dto.listingId,
+          tx,
+        );
+        if (existing) return existing;
+
+        return tx.conversation.create({
+          data: {
+            listingId: dto.listingId,
+            participants: { create: ids.map((id) => ({ userId: id })) },
+            messages: listing
+              ? { create: this.listingCardData(userId, listing, ids) }
+              : undefined,
+          },
+          include: conversationInclude,
+        });
       },
-      include: conversationDetailInclude,
-    });
-
-    if (created.listing) {
-      await this.createListingCardMessage(
-        created.id,
-        userId,
-        created.listing,
-        created.participants.map((participant) => participant.userId),
-      );
-    }
-
-    const conversation = await this.prisma.conversation.findUnique({
-      where: { id: created.id },
-      include: conversationInclude,
-    });
-
-    if (!conversation) {
-      throw new NotFoundException('Conversation not found');
-    }
+      { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+    );
 
     return this.serializeConversation(conversation, userId);
+  }
+
+  async qualifyingInteraction(userId: string, listingId: string) {
+    const listing = await this.prisma.listing.findUnique({
+      where: { id: listingId },
+      select: { sellerId: true },
+    });
+    if (!listing) throw new NotFoundException('Listing not found');
+    if (listing.sellerId === userId) return { qualifies: false };
+    const exchange = (senderId: string): Prisma.MessageWhereInput => ({
+      senderId,
+      deletedAt: null,
+      type: { in: ['TEXT', 'IMAGE', 'FILE', 'OFFER'] },
+    });
+    const match = await this.prisma.conversation.findFirst({
+      where: {
+        listingId,
+        participants: { every: { userId: { in: [userId, listing.sellerId] } } },
+        AND: [userId, listing.sellerId].map((id) => ({
+          participants: { some: { userId: id } },
+        })),
+        OR: [
+          {
+            AND: [userId, listing.sellerId].map((id) => ({
+              messages: { some: exchange(id) },
+            })),
+          },
+          {
+            messages: {
+              some: {
+                senderId: userId,
+                deletedAt: null,
+                type: 'OFFER',
+                offerStatus: { in: ['ACCEPTED', 'DECLINED'] },
+              },
+            },
+          },
+        ],
+      },
+      select: { id: true },
+    });
+    return { qualifies: Boolean(match) };
+  }
+
+  async canType(userId: string, conversationId: string) {
+    await this.assertParticipant(conversationId, userId);
+    return (
+      await this.getInteractionState(
+        userId,
+        await this.getConversationDetails(conversationId),
+      )
+    ).canSend;
   }
 
   async findMessages(userId: string, conversationId: string) {
@@ -1043,7 +1165,21 @@ export class MessagingService {
     );
     const body = normalizeOptionalText(dto.body);
     let payload = dto.payload ?? null;
-    let listingId = dto.listingId ?? conversation.listingId ?? undefined;
+    let listingId = conversation.listingId ?? undefined;
+    if (dto.type === MessageType.IMAGE || dto.type === MessageType.FILE) {
+      const attachment = asRecord(dto.payload);
+      payload = {
+        url: String(attachment?.url).trim(),
+        name:
+          typeof attachment?.name === 'string'
+            ? attachment.name.slice(0, 255)
+            : undefined,
+        alt:
+          typeof attachment?.alt === 'string'
+            ? attachment.alt.slice(0, 4000)
+            : undefined,
+      };
+    }
 
     if (dto.type === MessageType.OFFER) {
       payload = {
@@ -1062,7 +1198,7 @@ export class MessagingService {
     }
 
     const encrypted = this.encryption.encrypt(body, payload);
-    const message = await this.prisma.message.create({
+    const create = this.prisma.message.create({
       data: {
         conversationId,
         senderId: userId,
@@ -1073,7 +1209,7 @@ export class MessagingService {
         encryptionAuthTag: encrypted.encryptionAuthTag,
         listingId,
         offerAmount:
-          typeof dto.offerAmount === 'number'
+          dto.type === MessageType.OFFER && typeof dto.offerAmount === 'number'
             ? new Prisma.Decimal(dto.offerAmount)
             : undefined,
         offerCurrency:
@@ -1093,7 +1229,8 @@ export class MessagingService {
       include: messageInclude,
     });
 
-    await this.prisma.$transaction([
+    const [message] = await this.prisma.$transaction([
+      create,
       this.prisma.conversation.update({
         where: { id: conversationId },
         data: { updatedAt: new Date() },
@@ -1123,7 +1260,9 @@ export class MessagingService {
       }),
     ]);
 
-    await this.queuePushFallbacks(conversation, userId, message);
+    await this.queuePushFallbacks(conversation, userId, message).catch(() =>
+      this.logger.warn('Could not notify recipients'),
+    );
 
     return this.serializeMessage(message);
   }
@@ -1131,57 +1270,39 @@ export class MessagingService {
   async markRead(userId: string, conversationId: string) {
     await this.assertParticipant(conversationId, userId);
 
-    const readAt = new Date();
-    const messages = await this.prisma.message.findMany({
-      where: {
-        conversationId,
-        senderId: {
-          not: userId,
-        },
-      },
-      select: {
-        id: true,
-      },
-    });
-
-    await this.prisma.$transaction([
-      this.prisma.conversationParticipant.update({
+    return this.prisma.$transaction(async (tx) => {
+      const readAt = new Date();
+      // Serialize unread resets with concurrent sends on the participant row.
+      await tx.conversationParticipant.update({
+        where: { conversationId_userId: { conversationId, userId } },
+        data: { unreadCount: 0, lastReadAt: readAt },
+      });
+      const messages = await tx.message.findMany({
         where: {
-          conversationId_userId: {
-            conversationId,
-            userId,
-          },
+          conversationId,
+          senderId: { not: userId },
+          readReceipts: { none: { userId } },
+          hiddenFor: { none: { userId } },
         },
-        data: {
-          unreadCount: 0,
-          lastReadAt: readAt,
-          archivedAt: null,
-        },
-      }),
-      ...messages.map((message) =>
-        this.prisma.messageReadReceipt.upsert({
-          where: {
-            messageId_userId: {
-              messageId: message.id,
-              userId,
-            },
-          },
-          create: {
-            messageId: message.id,
-            userId,
-            readAt,
-          },
-          update: {
-            readAt,
-          },
-        }),
-      ),
-    ]);
-
-    return { conversationId, userId, readAt };
+        select: { id: true },
+      });
+      if (messages.length)
+        await tx.messageReadReceipt.createMany({
+          data: messages.map(({ id }) => ({ messageId: id, userId, readAt })),
+          skipDuplicates: true,
+        });
+      return {
+        conversationId,
+        userId,
+        readAt,
+        messageIds: messages.map((m) => m.id),
+      };
+    });
   }
 
   async updateOffer(userId: string, messageId: string, dto: UpdateOfferDto) {
+    if (dto.status !== 'ACCEPTED' && dto.status !== 'DECLINED')
+      throw new BadRequestException('Invalid offer status');
     const message = await this.prisma.message.findUnique({
       where: { id: messageId },
       include: {
@@ -1234,8 +1355,12 @@ export class MessagingService {
       throw new BadRequestException('This offer has already been resolved');
     }
 
-    const updated = await this.prisma.message.update({
-      where: { id: messageId },
+    const updated = this.prisma.message.update({
+      where: {
+        id: messageId,
+        offerStatus: OfferStatus.PENDING,
+        deletedAt: null,
+      },
       data: {
         offerStatus: dto.status,
       },
@@ -1251,25 +1376,33 @@ export class MessagingService {
             message.offerAmount ?? 0,
             message.offerCurrency ?? conversation.listing.currency,
           )} was declined.`;
-    const systemMessage = await this.createSystemMessage(
+    const [resolved, systemMessage] = await this.createSystemMessage(
+      updated,
       conversation.id,
       userId,
       systemBody,
       {
         kind: 'offer_status',
-        offerMessageId: updated.id,
+        offerMessageId: messageId,
         status: dto.status,
       },
-    );
+    ).catch((error: unknown) => {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2025'
+      )
+        throw new BadRequestException('This offer has already been resolved');
+      throw error;
+    });
 
     await this.queuePushFallbacks(
       conversation,
       userId,
       this.serializeMessage(systemMessage),
-    );
+    ).catch(() => this.logger.warn('Could not notify recipients'));
 
     return {
-      offerMessage: this.serializeMessage(updated),
+      offerMessage: this.serializeMessage(resolved),
       systemMessage: this.serializeMessage(systemMessage),
     };
   }
@@ -1615,19 +1748,13 @@ export class MessagingService {
     const serialized =
       'sender' in message ? this.serializeMessage(message) : message;
     const preview =
-      serialized.body ??
-      (serialized.type === MessageType.OFFER
-        ? `Offer sent: ${this.formatMoney(
-            serialized.offerAmount ?? 0,
-            serialized.offerCurrency ?? conversation.listing?.currency ?? 'AED',
-          )}`
+      serialized.type === MessageType.OFFER
+        ? 'New offer'
         : serialized.type === MessageType.IMAGE
           ? 'Image shared'
           : serialized.type === MessageType.FILE
             ? 'File shared'
-            : serialized.type === MessageType.LISTING_CARD
-              ? 'Listing details shared'
-              : 'New message');
+            : 'New message';
     const recipientsToNotify = recipients.filter(
       (recipient) => !recipient.mutedAt,
     );
@@ -1649,13 +1776,13 @@ export class MessagingService {
             : {}),
         },
       });
-    } catch (error) {
+    } catch {
       this.logger.warn(
         `Could not persist notifications for conversation ${conversation.id}`,
       );
     }
 
-    await Promise.all(
+    await Promise.allSettled(
       recipients
         .filter(
           (recipient) =>

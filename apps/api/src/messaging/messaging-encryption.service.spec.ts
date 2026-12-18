@@ -21,6 +21,28 @@ describe('MessagingEncryptionService', () => {
     });
   });
 
+  it('reads rotated keys and rejects tampering and unsafe production defaults', () => {
+    const old = Buffer.alloc(32, 1).toString('base64');
+    const encrypted = createService({ MESSAGE_ENCRYPTION_KEY: old }).encrypt(
+      'private',
+      { url: 'receipt' },
+    );
+    const rotated = createService({
+      MESSAGE_ENCRYPTION_KEY: Buffer.alloc(32, 2).toString('base64'),
+      MESSAGE_ENCRYPTION_PREVIOUS_KEYS: old,
+    });
+    expect(rotated.decrypt(encrypted).body).toBe('private');
+    expect(() =>
+      rotated.decrypt({
+        ...encrypted,
+        encryptionAuthTag: Buffer.alloc(16).toString('base64'),
+      }),
+    ).toThrow();
+    expect(() =>
+      createService({ NODE_ENV: 'production' }).encrypt('private', null),
+    ).toThrow();
+  });
+
   it('round trips messages with a configured message encryption key', () => {
     const messageEncryptionKey = Buffer.alloc(32, 7).toString('base64');
     const service = createService({
