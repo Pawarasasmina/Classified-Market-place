@@ -3,77 +3,21 @@ import "server-only";
 import { unstable_noStore as noStore } from "next/cache";
 import { redirect } from "next/navigation";
 import { cache } from "react";
-import {
-  fetchCurrentUser,
-  MarketplaceApiError,
-  refreshSession,
-} from "@/lib/marketplace-api";
+import { fetchCurrentUser, MarketplaceApiError } from "@/lib/marketplace-api";
 import { appendNextParam, getPhoneVerificationPath } from "@/lib/redirects";
-import {
-  clearAccessToken,
-  getAccessToken,
-  getRefreshToken,
-  setSessionTokens,
-} from "@/lib/session";
+import { getAccessToken } from "@/lib/session";
 
-function shouldClearSessionForRefreshError(error: unknown) {
-  return (
-    error instanceof MarketplaceApiError &&
-    (error.status === 401 || error.status === 403)
-  );
-}
-
-async function refreshSessionContext(refreshToken: string) {
-  try {
-    const refreshed = await refreshSession(refreshToken);
-    await setSessionTokens(refreshed).catch(() => null);
-    return {
-      accessToken: refreshed.accessToken,
-      user: refreshed.user,
-    };
-  } catch (error) {
-    if (shouldClearSessionForRefreshError(error)) {
-      await clearAccessToken().catch(() => null);
-    }
-
-    return null;
-  }
-}
-
+// The proxy rotates cookies before rendering. Server Components must only read them.
 const readSessionContext = cache(async () => {
   const accessToken = await getAccessToken();
-
-  if (!accessToken) {
-    const refreshToken = await getRefreshToken();
-
-    if (!refreshToken) {
-      return null;
-    }
-
-    return refreshSessionContext(refreshToken);
-  }
+  if (!accessToken) return null;
 
   try {
     const user = await fetchCurrentUser(accessToken);
     return { accessToken, user };
   } catch (error) {
-    if (error instanceof MarketplaceApiError && error.status === 401) {
-      const refreshToken = await getRefreshToken();
-
-      if (!refreshToken) {
-        return null;
-      }
-
-      return refreshSessionContext(refreshToken);
-    }
-
-    if (
-      error instanceof MarketplaceApiError &&
-      error.status === 503
-    ) {
-      return null;
-    }
-
+    if (error instanceof MarketplaceApiError && error.status === 401) return null;
+    // A temporary API failure cannot establish that the visitor signed out.
     throw error;
   }
 });

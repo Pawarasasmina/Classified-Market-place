@@ -6,8 +6,9 @@
   --violet: var(--brand-strong);
   display: grid;
   grid-template-columns: clamp(300px, 27%, 370px) minmax(0, 1fr);
-  height: calc(100dvh - var(--header-size, 90px) - 42px);
-  min-height: 460px;
+  grid-template-rows: minmax(0, 1fr);
+  height: calc(100dvh - var(--inbox-top, 110px) - 22px);
+  min-height: 0;
   background: var(--surface);
   border: 1px solid var(--edge);
   border-radius: 22px;
@@ -381,7 +382,8 @@
   }
   & .im-canvas {
     position: relative;
-    flex: 1;
+    flex: 1 1 0;
+    overflow: hidden;
     background: linear-gradient(
       135deg,
       color-mix(in srgb, var(--brand) 3%, var(--surface)),
@@ -422,7 +424,16 @@
     display: flex;
     align-items: flex-start;
     gap: 9px;
-    margin-top: 11px;
+    margin-top: 16px;
+  }
+  & .im-row[data-grouped="true"] {
+    margin-top: 5px;
+  }
+  & .im-row[data-grouped="true"][data-mine="false"] {
+    padding-left: 41px;
+  }
+  & .im-row[data-grouped="true"] .im-bubble {
+    border-radius: 16px;
   }
   & .im-row[data-mine="true"] {
     justify-content: flex-end;
@@ -436,13 +447,15 @@
     display: none;
   }
   & .im-stack {
+    position: relative;
     max-width: min(78%, 570px);
     min-width: 0;
   }
   & .im-bubble {
+    display: flow-root;
     width: fit-content;
     max-width: 100%;
-    padding: 11px 16px;
+    padding: 9px 13px;
     border-radius: 5px 18px 18px 18px;
     background: var(--surface);
     box-shadow:
@@ -453,6 +466,9 @@
   & .im-bubble p {
     white-space: pre-wrap;
     line-height: 1.55;
+  }
+  & .im-bubble[data-rich="false"] > p {
+    display: inline;
   }
   & [data-mine="true"] .im-bubble {
     margin-left: auto;
@@ -478,22 +494,57 @@
     margin-left: auto;
   }
   & .im-meta {
+    float: right;
+    white-space: nowrap;
     font-size: 11px;
-    gap: 6px;
+    gap: 4px;
     color: var(--quiet);
-    height: 22px;
-    margin: 3px 2px 0;
+    height: 16px;
+    margin: 5px 0 0 12px;
   }
-  & [data-mine="true"] .im-meta {
-    justify-content: flex-end;
+  & .im-bubble[data-rich="true"] .im-meta {
+    clear: both;
+    margin-top: 8px;
+  }
+  & .im-meta span {
+    display: inline-flex;
+    align-items: center;
   }
   & .im-meta [data-read="true"] {
     color: var(--violet);
   }
+  & [data-mine="true"] [data-rich="false"] .im-meta {
+    color: #f5f1ff;
+  }
+  & [data-rich="false"] .im-meta [data-read="true"] {
+    color: #83ffed;
+  }
+  & .im-actions {
+    position: absolute;
+    inset: auto 0 5px;
+    height: 30px;
+    pointer-events: none;
+  }
+  & .im-actions > * {
+    pointer-events: auto;
+  }
   & .im-options {
-    width: 22px;
-    height: 22px;
-    border-radius: 8px;
+    position: absolute;
+    left: 100%;
+    width: 32px;
+    height: 30px;
+    color: var(--quiet);
+    border-radius: 50%;
+  }
+  & [data-mine="true"] .im-options {
+    left: auto;
+    right: 100%;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    & .im-stack:not(:hover, :focus-within) .im-options[aria-expanded="false"] {
+      opacity: 0;
+      pointer-events: none;
+    }
   }
   & .im-offer {
     width: 260px;
@@ -662,12 +713,12 @@
   & .im-danger {
     color: var(--danger);
   }
-  & .im-meta .im-menu,
+  & .im-actions .im-menu,
   & .im-emoji {
     bottom: calc(100% + 3px);
     top: auto;
   }
-  & .im-meta .im-menu[data-below="true"] {
+  & .im-actions .im-menu[data-below="true"] {
     top: calc(100% + 3px);
     bottom: auto;
   }
@@ -751,8 +802,7 @@
     padding: 0;
   }
   .inbox-ui {
-    height: calc(100dvh - var(--header-size, 80px));
-    min-height: 350px;
+    height: calc(100dvh - var(--inbox-top, 80px));
     grid-template-columns: minmax(0, 1fr);
     border: none;
     border-radius: 0;
@@ -802,8 +852,11 @@
     & .im-row .im-avatar {
       display: none;
     }
+    & .im-row[data-grouped="true"][data-mine="false"] {
+      padding-left: 0;
+    }
     & .im-stack {
-      max-width: 88%;
+      max-width: min(88%, 100% - 34px);
     }
     & .im-compose {
       padding: 10px 10px max(10px, env(safe-area-inset-bottom));
@@ -830,9 +883,6 @@
   }
 }
 @media (max-height: 600px) {
-  .inbox-ui {
-    min-height: 320px;
-  }
   .inbox-ui .im-head,
   .inbox-ui .im-context,
   .inbox-ui .im-compose {

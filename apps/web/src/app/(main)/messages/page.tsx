@@ -34,7 +34,7 @@ export default async function MessagesPage(props: MessagesPageProps) {
   return (
     <div className="page grid gap-4">
       <InboxWorkspace
-        key={user.id}
+        key={user.id + nextPath}
         accessToken={accessToken}
         apiBaseUrl={getMessagingApiBaseUrl()}
         currentUserId={user.id}

@@ -260,6 +260,7 @@ export function InboxWorkspace({
   const [menuBelow, setMenuBelow] = useState(false);
   const socketRef = useRef<Socket | null>(null);
   const activeIdRef = useRef<string | null>(activeConversationId);
+  const inboxLoaded = useRef(false);
   const typingTimeoutRef = useRef<number | null>(null);
   const typingStartedRef = useRef(false);
   const tempIdRef = useRef(0);
@@ -282,16 +283,26 @@ export function InboxWorkspace({
   const workspace = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const header = document.querySelector(".marketplace-header");
-    if (!header) return;
-    const observer = new ResizeObserver(() =>
-      workspace.current?.style.setProperty(
-        "--header-size",
-        header.getBoundingClientRect().height + "px"
-      )
-    );
-    observer.observe(header);
-    return () => observer.disconnect();
+    const inbox = workspace.current;
+    if (!inbox) return;
+    const shell = inbox.closest("main")?.parentElement;
+    const header = shell?.querySelector(":scope > .marketplace-header");
+    // Measure this inbox's position, including the header and page padding.
+    // A cached or hidden route can also have a header in the document.
+    function fitInbox() {
+      if (!inbox?.getClientRects().length) return;
+      const top = inbox.getBoundingClientRect().top + window.scrollY;
+      if (top > 0) inbox.style.setProperty("--inbox-top", Math.ceil(top) + "px");
+    }
+    const observer = new ResizeObserver(fitInbox);
+    if (header) observer.observe(header);
+    observer.observe(inbox);
+    window.addEventListener("resize", fitInbox);
+    fitInbox();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", fitInbox);
+    };
   }, []);
 
   useEffect(() => {
@@ -716,6 +727,9 @@ export function InboxWorkspace({
   ]);
 
   useEffect(() => {
+    // A token renewal reconnects the socket and reloads the current thread.
+    // Only apply the original URL selection on first load of this keyed inbox.
+    if (inboxLoaded.current) return;
     let cancelled = false;
 
     async function load() {
@@ -779,6 +793,7 @@ export function InboxWorkspace({
           return;
         }
 
+        inboxLoaded.current = true;
         setConversationBuckets(nextBuckets);
         setInboxView(targetConversation?.archivedAt ? "archived" : "active");
         activeIdRef.current = targetConversation?.id ?? null;
@@ -1773,7 +1788,13 @@ export function InboxWorkspace({
                   const mine = message.senderId === currentUserId;
                   const system = message.type === "SYSTEM";
                   const date = dayLabel(message.createdAt);
-                  const showDate = index === 0 || dayLabel(results[index - 1].createdAt) !== date;
+                  const previous = results[index - 1];
+                  const showDate = !previous || dayLabel(previous.createdAt) !== date;
+                  const grouped =
+                    !showDate &&
+                    previous.type !== "SYSTEM" &&
+                    previous.senderId === message.senderId &&
+                    Date.parse(message.createdAt) - Date.parse(previous.createdAt) < 5 * 60_000;
                   const pending = message.id.startsWith("temp-");
                   const read = message.readBy.some((r) => r.userId !== currentUserId);
                   const status = pending
@@ -1796,71 +1817,71 @@ export function InboxWorkspace({
                       {system ? (
                         <div className="im-system">{message.body ?? "Conversation updated"}</div>
                       ) : (
-                        <article className="im-row" data-mine={mine}>
-                          {!mine && <Avatar person={activeCounterpart} />}
+                        <article className="im-row" data-mine={mine} data-grouped={grouped}>
+                          {!mine && !grouped && <Avatar person={activeCounterpart} />}
                           <div className="im-stack">
                             <div className="im-bubble" data-rich={rich}>
                               {renderMessageBody(message)}
+                              <div className="im-meta">
+                                <time dateTime={message.createdAt}>
+                                  {formatMessageTimestamp(message.createdAt)}
+                                </time>
+                                {mine && !message.deletedAt && (
+                                  <span title={status} aria-label={status} data-read={read}>
+                                    {pending ? (
+                                      "Sending…"
+                                    ) : (
+                                      <Icon name={status === "Sent" ? "check" : "read"} size={16} />
+                                    )}
+                                  </span>
+                                )}
+                              </div>
                             </div>
-                            <div className="im-meta">
-                              <time dateTime={message.createdAt}>
-                                {formatMessageTimestamp(message.createdAt)}
-                              </time>
-                              {mine && !message.deletedAt && (
-                                <span title={status} aria-label={status} data-read={read}>
-                                  {pending ? (
-                                    "Sending…"
-                                  ) : (
-                                    <Icon name={status === "Sent" ? "check" : "read"} size={16} />
-                                  )}
-                                </span>
-                              )}
-                              {!pending && !message.deletedAt && (
-                                <div className="im-anchor" data-im-popover>
-                                  <button
-                                    className="im-options"
-                                    aria-label="Message options"
-                                    aria-expanded={openMessageMenuId === message.id}
-                                    onClick={(event) => {
-                                      const top = thread.current?.getBoundingClientRect().top ?? 0;
-                                      setMenuBelow(
-                                        event.currentTarget.getBoundingClientRect().top - top < 105
-                                      );
-                                      setMenu(null);
-                                      setOpenMessageMenuId(
-                                        openMessageMenuId === message.id ? null : message.id
-                                      );
-                                    }}
-                                  >
-                                    <Icon name="more" size={16} />
-                                  </button>
-                                  {openMessageMenuId === message.id && (
-                                    <div className="im-menu" data-below={menuBelow}>
-                                      <button onClick={() => void deleteMessage(message, "me")}>
-                                        Delete for me
+                            {!pending && !message.deletedAt && (
+                              <div className="im-actions" data-im-popover>
+                                <button
+                                  className="im-options"
+                                  aria-label="Message options"
+                                  aria-expanded={openMessageMenuId === message.id}
+                                  onClick={(event) => {
+                                    const top = thread.current?.getBoundingClientRect().top ?? 0;
+                                    setMenuBelow(
+                                      event.currentTarget.getBoundingClientRect().top - top < 105
+                                    );
+                                    setMenu(null);
+                                    setOpenMessageMenuId(
+                                      openMessageMenuId === message.id ? null : message.id
+                                    );
+                                  }}
+                                >
+                                  <Icon name="more" size={16} />
+                                </button>
+                                {openMessageMenuId === message.id && (
+                                  <div className="im-menu" data-below={menuBelow}>
+                                    <button onClick={() => void deleteMessage(message, "me")}>
+                                      Delete for me
+                                    </button>
+                                    {mine ? (
+                                      <button
+                                        disabled={!canDeleteForEveryone(message, currentUserId)}
+                                        title="Available for 15 minutes on unresolved messages"
+                                        onClick={() => void deleteMessage(message, "everyone")}
+                                      >
+                                        Delete for everyone
                                       </button>
-                                      {mine ? (
-                                        <button
-                                          disabled={!canDeleteForEveryone(message, currentUserId)}
-                                          title="Available for 15 minutes on unresolved messages"
-                                          onClick={() => void deleteMessage(message, "everyone")}
-                                        >
-                                          Delete for everyone
-                                        </button>
-                                      ) : (
-                                        <button
-                                          onClick={() =>
-                                            showModal({ kind: "message", id: message.id })
-                                          }
-                                        >
-                                          Report message
-                                        </button>
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-                            </div>
+                                    ) : (
+                                      <button
+                                        onClick={() =>
+                                          showModal({ kind: "message", id: message.id })
+                                        }
+                                      >
+                                        Report message
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </div>
                         </article>
                       )}
