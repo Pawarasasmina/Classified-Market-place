@@ -42,6 +42,10 @@ Thumbs.db
 .vscode/
 .idea/
 
+# Local document-generation tools and Python caches
+/.codex/a07-tools/
+/.codex/document-tools/
+
 # Prisma
 #prisma/dev.db
 #prisma/dev.db-journal
