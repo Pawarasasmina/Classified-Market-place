@@ -1501,14 +1501,7 @@ export class ListingsService implements OnModuleInit, OnModuleDestroy {
     }
 
     for (const seller of demoSellers) {
-      const password =
-        process.env.TL_PREVIEW === 'true'
-          ? process.env[`TL_${seller.email.split('@')[0].toUpperCase()}_PASSWORD`]
-          : seller.password;
-      if (!password || (process.env.TL_PREVIEW === 'true' && password.length < 32)) {
-        throw new Error('Missing generated preview account password');
-      }
-      const passwordHash = await bcryptLib.hash(password, 10);
+      const passwordHash = await bcryptLib.hash(seller.password, 10);
 
       await this.prisma.user.upsert({
         where: { email: seller.email },
