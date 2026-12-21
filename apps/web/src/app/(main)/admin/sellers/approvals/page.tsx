@@ -8,6 +8,7 @@ import {
   AdminSubmitButton,
 } from "@/components/marketplace/admin-form-feedback";
 import { AdminPageHeader } from "@/components/marketplace/admin-page-header";
+import { SellerAttachments } from "@/components/marketplace/seller-attachments";
 import { requireSessionContext } from "@/lib/auth-dal";
 import {
   fetchAdminSellerPrivileges,
@@ -126,9 +127,9 @@ function SellerAnswers({ seller }: { seller: ApiSellerProfile }) {
             <p className="text-xs font-bold uppercase tracking-wide text-[var(--muted)]">
               {field.label}
             </p>
-            <p className="mt-1 text-sm font-semibold text-[var(--foreground)]">
-              {formatAnswerValue(seller.formAnswers?.[field.key])}
-            </p>
+            <div className="mt-1 text-sm font-semibold text-[var(--foreground)]">
+              {Array.isArray(seller.formAnswers?.[field.key]) ? <SellerAttachments files={seller.formAnswers![field.key] as unknown[]} /> : formatAnswerValue(seller.formAnswers?.[field.key])}
+            </div>
           </div>
         ))}
       </div>
@@ -184,7 +185,7 @@ function SellerDocumentReviews({ seller }: { seller: ApiSellerProfile }) {
               {Object.entries(submission.answers).map(([key, value]) => (
                 <div key={key}>
                   <span className="font-semibold text-[var(--muted)]">{key}:</span>{" "}
-                  <span>{formatAnswerValue(value)}</span>
+                  {Array.isArray(value) ? <SellerAttachments files={value} /> : <span>{formatAnswerValue(value)}</span>}
                 </div>
               ))}
             </div>
@@ -199,6 +200,7 @@ function SellerDocumentReviews({ seller }: { seller: ApiSellerProfile }) {
                   </span>{" "}
                   <span>{String(file.name ?? "Uploaded file")}</span>
                   {file.mimeType ? ` / ${String(file.mimeType)}` : ""}
+                  <SellerAttachments files={[file]} />
                 </div>
               ))}
             </div>
@@ -404,6 +406,16 @@ function SellerPendingCard({
           </AdminSubmitButton>
         </form>
 
+        <SellerDocumentRequestForm seller={seller} />
+      </div>
+
+      <SellerDocumentReviews seller={seller} />
+    </article>
+  );
+}
+
+function SellerDocumentRequestForm({ seller }: { seller: ApiSellerProfile }) {
+  return (
         <form
           action={createSellerDocumentRequestAction}
           className="grid gap-3 rounded-lg border border-[var(--line)] bg-[var(--surface-strong)] p-4"
@@ -415,7 +427,7 @@ function SellerPendingCard({
               Request more documents
             </p>
             <p className="mt-1 text-sm text-[var(--muted)]">
-              Ask for missing business or identity documents before approval.
+              Request additional business or identity documents before or after a seller decision. This request does not change seller approval status.
             </p>
           </div>
           <input
@@ -450,10 +462,6 @@ function SellerPendingCard({
             Send document request
           </AdminSubmitButton>
         </form>
-      </div>
-
-      <SellerDocumentReviews seller={seller} />
-    </article>
   );
 }
 
@@ -506,6 +514,14 @@ function SellerHistoryCard({
           </p>
         ) : null}
       </div>
+      <details className="mt-4 grid gap-3">
+        <summary className="cursor-pointer text-sm font-bold text-[var(--brand-strong)]">Request documents and review uploads</summary>
+        <div className="mt-3 grid gap-3">
+          <SellerDocumentRequestForm seller={seller} />
+          <SellerAnswers seller={seller} />
+          <SellerDocumentReviews seller={seller} />
+        </div>
+      </details>
     </article>
   );
 }

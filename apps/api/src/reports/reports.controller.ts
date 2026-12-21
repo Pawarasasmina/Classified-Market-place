@@ -123,6 +123,13 @@ export class ReportsController {
     return this.reportsService.getBoostRevenueReport(query);
   }
 
+  @Get('admin/reports/reconciliation')
+  @UseGuards(RolesGuard)
+  @Roles(...rolesForPermission('TRANSACTIONS_READ'))
+  getFinanceReconciliation(@Query() query: QueryAdminMonitoringDto) {
+    return this.reportsService.getFinanceReconciliation(query);
+  }
+
   @Post('admin/reports/:reportType/email')
   @UseGuards(RolesGuard)
   @Roles(...rolesForPermission('REPORTS_EMAIL'))

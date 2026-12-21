@@ -1,4 +1,5 @@
 "use server";
+import { arePaidSellerActionsEnabled } from "@/lib/seller-pilot";
 
 import { parseAttributes } from "@/lib/listing-attributes";
 
@@ -13,8 +14,7 @@ import {
   failDevBoost,
   updateBoostSlots,
   endBoost,
-  completeListingPayment,
-  completeWalletTopUp,
+  payListingFromWallet,
   createAdvertisementBanner,
   creditAdminWallet,
   createSellerDocumentRequest,
@@ -31,6 +31,7 @@ import {
   deleteListing,
   deleteAllListings,
   forgotPassword,
+  fetchMyListingQuota,
   debitAdminWallet,
   deletePriorityRule,
   deleteSellerReview,
@@ -639,6 +640,7 @@ const adminReportEmailSchema = z.object({
     .regex(/^[A-Z]{3}$/)
     .optional(),
   reportType: z.enum([
+    "reconciliation",
     "monitoring",
     "active-listings",
     "paid-listings",
@@ -918,6 +920,15 @@ function revalidateSellerPaths() {
   revalidatePath("/admin/sellers/privileges");
 }
 
+export async function getListingQuotaAction(categorySlug: string) {
+  const { accessToken } = await requireSessionContext("/sell");
+  try {
+    return { quota: await fetchMyListingQuota(accessToken, categorySlug), message: null };
+  } catch (error) {
+    return { quota: null, message: getActionMessage(error, "Could not load the listing rules. Please retry.") };
+  }
+}
+
 export async function loginAction(
   _previousState: FormActionState,
   formData: FormData,
@@ -1048,11 +1059,9 @@ export async function registerAction(
       next: nextPath,
       email: response.email,
       registered: "true",
+      ...(response.emailDelivery ? { delivery: response.emailDelivery } : {}),
     });
 
-    if (response.emailVerificationPreviewUrl) {
-      params.set("preview", response.emailVerificationPreviewUrl);
-    }
 
     redirectPath = `/verify-email?${params.toString()}`;
   } catch (error) {
@@ -1114,9 +1123,7 @@ export async function forgotPasswordAction(
   try {
     const response = await forgotPassword(parsed.data);
     return {
-      message: response.resetPreviewUrl
-        ? `${response.message} Dev reset link: ${response.resetPreviewUrl}`
-        : response.message,
+      message: response.message,
     };
   } catch (error) {
     return {
@@ -1182,7 +1189,7 @@ export async function createListingAction(
   }
 
   const { accessToken } = await requireSessionContext("/sell");
-  const redirectPath = "/my-listings?listing=submitted";
+  let redirectPath = "/my-listings?listing=submitted";
 
   try {
     const payload = {
@@ -1196,13 +1203,11 @@ export async function createListingAction(
     };
 
     if (parsed.data.draftListingId) {
-      await publishListingDraft(
-        accessToken,
-        parsed.data.draftListingId,
-        payload,
-      );
+      const result = await publishListingDraft(accessToken, parsed.data.draftListingId, payload);
+      if (result.feeDecision?.requiresCheckout && result.feeDecision.checkoutPath) redirectPath = result.feeDecision.checkoutPath;
     } else {
-      await createListing(accessToken, payload);
+      const result = await createListing(accessToken, payload);
+      if (result.feeDecision?.requiresCheckout && result.feeDecision.checkoutPath) redirectPath = result.feeDecision.checkoutPath;
     }
 
     revalidatePath("/");
@@ -1356,6 +1361,7 @@ export async function updateListingStatusAction(formData: FormData) {
 }
 
 export async function boostListingAction(formData: FormData) {
+  if (!arePaidSellerActionsEnabled()) redirect("/my-listings?message=Paid+actions+are+unavailable+during+the+free+pilot.");
   const parsed = boostListingSchema.safeParse({
     requestId: formData.get("requestId") ?? undefined,
     expectedPrice: formData.get("expectedPrice") ?? undefined,
@@ -1427,6 +1433,7 @@ export async function manageBoostAction(form: FormData) {
 }
 
 export async function completeListingPaymentAction(formData: FormData) {
+  if (!arePaidSellerActionsEnabled()) redirect("/my-listings?message=Paid+actions+are+unavailable+during+the+free+pilot.");
   const parsed = completeListingPaymentSchema.safeParse({
     listingId: formData.get("listingId"),
     providerRef: cleanOptional(String(formData.get("providerRef") ?? "")),
@@ -1439,13 +1446,13 @@ export async function completeListingPaymentAction(formData: FormData) {
   const { accessToken } = await requireSessionContext(returnTo);
 
   if (parsed.success) {
-    const transaction = await completeListingPayment(
-      accessToken,
-      parsed.data.listingId,
-      {
-        providerRef: parsed.data.providerRef,
-      },
-    );
+    let payment: Awaited<ReturnType<typeof payListingFromWallet>>;
+    try {
+      payment = await payListingFromWallet(accessToken, parsed.data.listingId);
+    } catch (error) {
+      redirect(withQueryParam(returnTo, { message: getActionMessage(error, "Payment could not be completed. Your listing is still awaiting payment.") }));
+    }
+    const transaction = { status: payment.feeDecision.status === 'PAID' ? 'SUCCEEDED' : 'PENDING', id: payment.feeDecision.transactionId ?? '' };
 
     revalidatePath("/");
     revalidatePath("/search");
@@ -1465,6 +1472,7 @@ export async function completeListingPaymentAction(formData: FormData) {
 }
 
 export async function walletTopUpAction(formData: FormData) {
+  if (!arePaidSellerActionsEnabled()) redirect("/my-listings?message=Paid+actions+are+unavailable+during+the+free+pilot.");
   const requestedReturnTo = getSafeNextPath(
     formData.get("returnTo"),
     "/my-listings",
@@ -1478,20 +1486,16 @@ export async function walletTopUpAction(formData: FormData) {
   if (parsed.success) {
     const returnTo = getSafeNextPath(parsed.data.returnTo, "/my-listings");
     const { accessToken } = await requireSessionContext(returnTo);
-    const topUp = await createWalletTopUp(accessToken, {
+    await createWalletTopUp(accessToken, {
       amount: parsed.data.amount,
       currency: parsed.data.currency,
-    });
-
-    await completeWalletTopUp(accessToken, topUp.transaction.id, {
-      providerRef: topUp.payment?.providerRef,
     });
 
     revalidatePath("/my-listings");
     revalidatePath("/wallet");
     revalidatePath("/transactions");
     revalidatePath(returnTo);
-    redirect(withQueryParam(returnTo, { wallet: "top-up-success" }));
+    redirect(withQueryParam(returnTo, { wallet: "top-up-pending" }));
   }
 
   redirect(withQueryParam(requestedReturnTo, { wallet: "top-up-invalid" }));
@@ -2512,7 +2516,7 @@ export async function sendAdminReportEmailAction(formData: FormData) {
     );
     emailStatus = result.delivery.enabled ? "success" : "disabled";
     successMessage = result.delivery.enabled
-      ? "Report emailed."
+      ? "Report accepted by the email service. Check your inbox or configured test inbox."
       : "Mail delivery is disabled, so the report email was not sent.";
   } catch (error) {
     redirect(
@@ -2557,6 +2561,7 @@ export async function moderateSellerReviewAction(formData: FormData) {
 
   try {
     await moderateSellerReview(accessToken, parsed.data.ratingId, {
+      expectedUpdatedAt: cleanOptional(String(formData.get("expectedUpdatedAt") ?? "")),
       status: parsed.data.status as ApiSellerReviewStatus,
       note: parsed.data.note,
     });
@@ -2918,7 +2923,12 @@ export async function logoutAction() {
   const refreshToken = await getRefreshToken();
 
   if (refreshToken) {
-    await logoutSession(refreshToken).catch(() => null);
+    try {
+      await logoutSession(refreshToken);
+    } catch {
+      // Local sign-out must still work if remote revocation is unavailable.
+      console.error("Remote sign-out unavailable; clearing local session");
+    }
   }
 
   await clearAccessToken();
@@ -2928,7 +2938,7 @@ export async function logoutAction() {
 
 export async function logoutAllAction() {
   const session = await requireSessionContext("/profile/sessions");
-  await logoutAllSessions(session.accessToken).catch(() => null);
+  await logoutAllSessions(session.accessToken);
   await clearAccessToken();
   redirect("/");
 }
@@ -2938,7 +2948,7 @@ export async function revokeSessionAction(formData: FormData) {
   const { accessToken } = await requireSessionContext("/profile/sessions");
 
   if (sessionId) {
-    await revokeAuthSession(accessToken, sessionId).catch(() => null);
+    await revokeAuthSession(accessToken, sessionId);
   }
 
   revalidatePath("/profile/sessions");
@@ -2960,9 +2970,7 @@ export async function resendEmailVerificationAction(
         })();
 
     return {
-      message: response.emailVerificationPreviewUrl
-        ? `${response.message} Dev verification link: ${response.emailVerificationPreviewUrl}`
-        : response.message,
+      message: response.message,
     };
   } catch (error) {
     return {
@@ -3025,79 +3033,102 @@ export async function updateProfileAction(
   };
 }
 
-export async function switchToSellerAction() {
+function sellerActionFailure(error: unknown): FormActionState {
+  return {
+    message: error instanceof MarketplaceApiError && error.status === 503
+      ? "The service is temporarily unavailable. Your request could not be confirmed. Keep your changes here and try again shortly."
+      : getActionMessage(error, "We could not save your seller request. Please try again."),
+  };
+}
+
+export async function switchToSellerAction(): Promise<FormActionState> {
   const { accessToken } = await requireSessionContext("/sell");
-  await switchToSeller(accessToken);
+  try {
+    await switchToSeller(accessToken);
+  } catch (error) {
+    return sellerActionFailure(error);
+  }
   revalidateSellerPaths();
   redirect("/sell?seller=started");
 }
 
-export async function saveSellerProfileAction(formData: FormData) {
+export async function saveSellerProfileAction(formData: FormData): Promise<FormActionState> {
   const returnTo = getSafeNextPath(formData.get("returnTo"), "/sell");
   const { accessToken } = await requireSessionContext(returnTo);
-  const sellerData = await parseSellerFormAnswers(formData);
-
-  await updateMySellerProfile(accessToken, {
+  try {
+    const sellerData = await parseSellerFormAnswers(formData);
+    await updateMySellerProfile(accessToken, {
     formAnswers: sellerData.answers,
     requestMetadata: {
       lastSavedAt: new Date().toISOString(),
     },
-  });
-
+    });
+  } catch (error) {
+    return sellerActionFailure(error);
+  }
   revalidateSellerPaths();
   redirect(withQueryParam(returnTo, { seller: "saved" }));
 }
 
-export async function submitSellerProfileAction(formData: FormData) {
+export async function submitSellerProfileAction(formData: FormData): Promise<FormActionState> {
   const returnTo = getSafeNextPath(formData.get("returnTo"), "/sell");
   const { accessToken } = await requireSessionContext(returnTo);
-  const sellerData = await parseSellerFormAnswers(formData);
-
-  await submitMySellerProfile(accessToken, {
+  try {
+    const sellerData = await parseSellerFormAnswers(formData);
+    await submitMySellerProfile(accessToken, {
     formAnswers: sellerData.answers,
     requestMetadata: {
       submittedFrom: returnTo,
       submittedAt: new Date().toISOString(),
     },
-  });
-
+    });
+  } catch (error) {
+    return sellerActionFailure(error);
+  }
   revalidateSellerPaths();
   redirect(withQueryParam(returnTo, { seller: "submitted" }));
 }
 
-export async function submitSellerDocumentAction(formData: FormData) {
+export async function submitSellerDocumentAction(formData: FormData): Promise<FormActionState> {
   const returnTo = getSafeNextPath(formData.get("returnTo"), "/sell");
   const requestId = cleanOptional(String(formData.get("requestId") ?? ""));
   const { accessToken } = await requireSessionContext(returnTo);
-  const sellerData = await parseSellerFormAnswers(formData);
-
-  await submitSellerDocument(accessToken, {
+  try {
+    const sellerData = await parseSellerFormAnswers(formData);
+    await submitSellerDocument(accessToken, {
     requestId,
     answers: sellerData.answers,
     files: sellerData.files,
-  });
-
+    });
+  } catch (error) {
+    return sellerActionFailure(error);
+  }
   revalidateSellerPaths();
   redirect(withQueryParam(returnTo, { document: "submitted" }));
 }
 
-export async function requestVerifiedSellerAction(formData: FormData) {
+export async function requestVerifiedSellerAction(formData: FormData): Promise<FormActionState> {
   const returnTo = getSafeNextPath(formData.get("returnTo"), "/my-listings");
   const { accessToken } = await requireSessionContext(returnTo);
   const notes = cleanOptional(String(formData.get("reviewNotes") ?? ""));
 
-  await requestVerifiedSeller(accessToken, {
+  try {
+    await requestVerifiedSeller(accessToken, {
     reviewNotes: notes,
     requestMetadata: {
       requestedAt: new Date().toISOString(),
     },
-  });
+    });
+  } catch (error) {
+    return sellerActionFailure(error);
+  }
 
   revalidateSellerPaths();
   redirect(withQueryParam(returnTo, { verified: "requested" }));
 }
 
 export async function upgradeSellerPrivilegeAction(formData: FormData) {
+  if (!arePaidSellerActionsEnabled()) redirect("/my-listings?message=Paid+actions+are+unavailable+during+the+free+pilot.");
   const returnTo = getSafeNextPath(formData.get("returnTo"), "/my-listings");
   const sellerPrivilegeTierId = String(
     formData.get("sellerPrivilegeTierId") ?? "",

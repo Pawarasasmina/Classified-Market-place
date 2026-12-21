@@ -79,7 +79,6 @@ const initialState: FormActionState = {
 };
 
 const googleClientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ?? "";
-const googleDevMode = process.env.NEXT_PUBLIC_GOOGLE_AUTH_DEV_MODE === "true";
 const googlePhoneScope =
   "https://www.googleapis.com/auth/user.phonenumbers.read";
 const googleSuggestionDismissedKey =
@@ -252,33 +251,9 @@ export function GoogleAuthForm({
             </p>
           ) : null}
         </div>
-      ) : googleDevMode ? (
-        <form action={formAction} className="grid gap-3">
-          <input type="hidden" name="next" value={nextPath} />
-          <div className="grid gap-3 sm:grid-cols-2">
-            <input
-              name="email"
-              type="email"
-              className="surface-input text-sm"
-              placeholder="Dev mode email"
-            />
-            <input
-              name="displayName"
-              className="surface-input text-sm"
-              placeholder="Dev mode name"
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={pending}
-            className="action-secondary px-4 py-3 text-sm font-bold disabled:cursor-not-allowed disabled:opacity-70"
-          >
-            {pending ? "Connecting..." : "Continue with Google"}
-          </button>
-        </form>
       ) : (
         <p className="rounded-md border border-[var(--line)] bg-[var(--surface-strong)] px-4 py-3 text-sm font-semibold text-[var(--muted)]">
-          Set NEXT_PUBLIC_GOOGLE_CLIENT_ID to enable Google sign-in.
+          Google sign-in is unavailable. Please use email and password.
         </p>
       )}
 

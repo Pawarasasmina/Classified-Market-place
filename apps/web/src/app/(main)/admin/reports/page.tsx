@@ -60,6 +60,7 @@ const transactionStatuses: ApiTransactionStatus[] = [
 const transactionTypes: ApiTransactionType[] = [
   "BOOST_PURCHASE",
   "LISTING_FEE",
+  "SELLER_LEVEL_UPGRADE",
   "WALLET_TOP_UP",
   "ADMIN_ADJUSTMENT",
   "REFUND",
@@ -87,7 +88,7 @@ function formatMoney(value: number) {
   return new Intl.NumberFormat("en", {
     style: "currency",
     currency: "AED",
-    maximumFractionDigits: 0,
+    maximumFractionDigits: 2,
   }).format(value);
 }
 
@@ -178,7 +179,7 @@ export default async function AdminReportsPage(props: AdminReportsPageProps) {
           <>
           {canEmailReports ? (
             <AdminReportEmailForm
-              filters={{ days: selectedDays, topTake: 8 }}
+              filters={{ from: report.range.from, to: report.range.to, topTake: 8 }}
               message={searchParams.message}
               reportType="monitoring"
               returnTo={returnTo}

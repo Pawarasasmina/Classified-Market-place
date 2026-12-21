@@ -51,6 +51,77 @@ describe('AuditLogsInterceptor', () => {
     );
   });
 
+  it('records report reads without copying financial rows into audit logs', async () => {
+    const { context } = createContext({
+      method: 'GET',
+      originalUrl: '/admin/reports/reconciliation?days=30',
+    });
+    await lastValueFrom(
+      interceptor.intercept(context as never, {
+        handle: () =>
+          of({
+            transactions: [{ id: 'sensitive-transaction', amount: '99.99' }],
+          }),
+      }),
+    );
+    expect(auditLogsService.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'GET',
+        path: '/admin/reports/reconciliation',
+        success: true,
+      }),
+    );
+    expect(
+      JSON.stringify((auditLogsService.record as jest.Mock).mock.calls),
+    ).not.toContain('sensitive-transaction');
+  });
+
+  it('keeps skipped email delivery distinct from sent mail in persisted summaries', async () => {
+    const { context } = createContext({
+      method: 'POST',
+      originalUrl: '/admin/reports/reconciliation/email',
+    });
+    await lastValueFrom(
+      interceptor.intercept(context as never, {
+        handle: () =>
+          of({
+            reportType: 'reconciliation',
+            delivery: { enabled: false, accepted: [], rejected: [] },
+          }),
+      }),
+    );
+    expect(auditLogsService.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        responseSummary: expect.objectContaining<Record<string, unknown>>({
+          reportType: 'reconciliation',
+          delivery: { enabled: false, acceptedCount: 0, rejectedCount: 0 },
+        }) as unknown,
+      }),
+    );
+  });
+
+  it('does not reintroduce identifying request data after account deletion', async () => {
+    const { context } = createContext({
+      method: 'DELETE',
+      originalUrl: '/users/me',
+    });
+    await lastValueFrom(
+      interceptor.intercept(context as never, {
+        handle: () => of({ message: 'Account deactivated successfully' }),
+      }),
+    );
+    expect(auditLogsService.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actorId: 'actor-user-id',
+        ipAddress: null,
+        userAgent: null,
+        requestBody: null,
+        requestParams: null,
+        requestQuery: null,
+      }),
+    );
+  });
+
   it('records successful mutating requests with redacted sensitive fields', async () => {
     const { context } = createContext({
       body: {
@@ -88,16 +159,19 @@ describe('AuditLogsInterceptor', () => {
           page: '1',
           token: '[REDACTED]',
         },
-        responseSummary: expect.objectContaining({
+        responseSummary: expect.objectContaining<Record<string, unknown>>({
           id: 'target-user-id',
           status: 'ACTIVE',
-        }),
+        }) as unknown,
         success: true,
       }),
     );
     expect(
-      (auditLogsService.record as jest.Mock).mock.calls[0][0].responseSummary
-        .keys,
+      (
+        (auditLogsService.record as jest.Mock).mock.calls as Array<
+          [{ responseSummary: { keys: string[] } }]
+        >
+      )[0][0].responseSummary.keys,
     ).not.toContain('accessToken');
   });
 

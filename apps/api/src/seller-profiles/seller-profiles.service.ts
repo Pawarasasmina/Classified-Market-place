@@ -1,3 +1,4 @@
+import { withSellerQuotaLock } from '../common/seller-quota-lock';
 import {
   BadRequestException,
   ForbiddenException,
@@ -298,6 +299,7 @@ const sellerProfileInclude = {
       sellerPriorityTier: true,
       emailVerified: true,
       phoneVerified: true,
+      deactivatedAt: true,
       createdAt: true,
       updatedAt: true,
     },
@@ -485,6 +487,7 @@ export class SellerProfilesService implements OnModuleInit {
           sellerPriorityTier: true,
           emailVerified: true,
           phoneVerified: true,
+          deactivatedAt: true,
           createdAt: true,
           updatedAt: true,
         },
@@ -498,10 +501,10 @@ export class SellerProfilesService implements OnModuleInit {
     return {
       id: user.id,
       userId: user.id,
-      displayName: user.displayName,
-      avatarUrl: user.avatarUrl,
-      bio: user.bio,
-      location: user.location,
+      displayName: user.deactivatedAt ? 'Account Deleted' : user.displayName,
+      avatarUrl: user.deactivatedAt ? null : user.avatarUrl,
+      bio: user.deactivatedAt ? null : user.bio,
+      location: user.deactivatedAt ? null : user.location,
       joinedAt: user.createdAt,
       sellerPriorityTier: user.sellerPriorityTier,
       profileStatus: profile?.status ?? null,
@@ -509,17 +512,17 @@ export class SellerProfilesService implements OnModuleInit {
       badges: (profile?.badgeAssignments ?? [])
         .filter(
           (assignment) =>
-            assignment.badgeType.isActive && !assignment.badgeType.isHidden,
+            !user.deactivatedAt &&
+            profile?.status === SellerProfileStatus.APPROVED &&
+            (!assignment.expiresAt || assignment.expiresAt > new Date()) &&
+            assignment.badgeType.isActive &&
+            !assignment.badgeType.isHidden,
         )
         .map((assignment) => this.mapBadgeAssignment(assignment)),
       stats,
       formAnswers:
-        profile?.status === SellerProfileStatus.APPROVED
+        !user.deactivatedAt && profile?.status === SellerProfileStatus.APPROVED
           ? profile.formAnswers
-          : null,
-      reviewNotes:
-        profile?.status === SellerProfileStatus.APPROVED
-          ? profile.reviewNotes
           : null,
     };
   }
@@ -574,6 +577,15 @@ export class SellerProfilesService implements OnModuleInit {
   }
 
   async submitMySellerProfile(userId: string, dto: SubmitSellerProfileDto) {
+    const existing = await this.requireSellerProfileByUserId(userId);
+    if (existing.status === SellerProfileStatus.SUSPENDED) {
+      throw new ForbiddenException(
+        'Only an admin can restore a suspended seller',
+      );
+    }
+    if (existing.status === SellerProfileStatus.APPROVED) {
+      throw new BadRequestException('Your seller profile is already approved');
+    }
     await this.updateMySellerProfile(userId, dto);
     const profile = await this.requireSellerProfileByUserId(userId);
     const formDefinition = await this.getSellerFormDefinition();
@@ -621,6 +633,24 @@ export class SellerProfilesService implements OnModuleInit {
 
     if (dto.requestId && (!request || request.sellerProfileId !== profile.id)) {
       throw new NotFoundException('Document request not found');
+    }
+
+    if (
+      !Object.values(dto.answers ?? {}).some(hasAnswerValue) &&
+      !dto.files?.length
+    ) {
+      throw new BadRequestException('Provide document answers or a file');
+    }
+    if (request) {
+      const missing = this.getMissingRequiredFields(
+        normalizeSellerFormDefinition(request.formDefinition),
+        this.asRecord(dto.answers),
+      );
+      if (missing.length) {
+        throw new BadRequestException(
+          `Required document fields are missing: ${missing.join(', ')}`,
+        );
+      }
     }
 
     const submission = await this.prisma.sellerDocumentSubmission.create({
@@ -820,6 +850,12 @@ export class SellerProfilesService implements OnModuleInit {
       dto.privilegeTierId ??
       profile.privilegeTierId ??
       (await this.getDefaultTierId());
+    const tier = await this.prisma.sellerPrivilegeTier.findUnique({
+      where: { id: nextTierId },
+    });
+    if (!tier?.isActive) {
+      throw new BadRequestException('Select an active seller tier');
+    }
     const updated = await this.prisma.sellerProfile.update({
       where: { id },
       data: {
@@ -926,6 +962,14 @@ export class SellerProfilesService implements OnModuleInit {
     dto: ReviewVerifiedSellerDto,
   ) {
     const profile = await this.requireSellerProfileById(sellerProfileId);
+    if (
+      dto.status === 'VERIFIED' &&
+      profile.status !== SellerProfileStatus.APPROVED
+    ) {
+      throw new BadRequestException(
+        'Approve the seller profile before granting verification',
+      );
+    }
 
     const updated = await this.prisma.sellerProfile.update({
       where: { id: sellerProfileId },
@@ -947,6 +991,11 @@ export class SellerProfilesService implements OnModuleInit {
       'verified seller review',
     );
 
+    if (dto.status !== 'VERIFIED') {
+      await this.prisma.sellerBadgeAssignment.deleteMany({
+        where: { sellerProfileId, badgeType: { slug: 'verified-seller' } },
+      });
+    }
     if (dto.status === 'VERIFIED') {
       const verifiedBadge = await this.prisma.sellerBadgeType.findUnique({
         where: { slug: 'verified-seller' },
@@ -963,6 +1012,7 @@ export class SellerProfilesService implements OnModuleInit {
           update: {
             sellerProfileId: updated.id,
             assignedById: actorId,
+            expiresAt: null,
             metadata: {
               source: 'verified-seller-review',
             },
@@ -1001,7 +1051,9 @@ export class SellerProfilesService implements OnModuleInit {
       },
     });
 
-    return this.mapSellerProfile(updated);
+    return this.mapSellerProfile(
+      await this.requireSellerProfileById(sellerProfileId),
+    );
   }
 
   async listSellerPrivilegeTiers() {
@@ -1073,92 +1125,112 @@ export class SellerProfilesService implements OnModuleInit {
     }
 
     const upgradeFee = new Prisma.Decimal(targetTier.sellerLevelUpgradeFee);
-    const upgradedProfile = await this.prisma.$transaction(async (tx) => {
-      if (upgradeFee.gt(0)) {
-        const wallet = await tx.walletAccount.upsert({
-          where: { userId },
-          update: {},
-          create: {
-            userId,
-            currency: targetTier.currency,
-          },
+    const upgradedProfile = await withSellerQuotaLock(
+      this.prisma,
+      userId,
+      async (tx) => {
+        const latestProfile = await tx.sellerProfile.findUnique({
+          where: { id: profile.id },
         });
-
-        if (wallet.currency !== targetTier.currency) {
+        if (
+          !latestProfile ||
+          latestProfile.status !== SellerProfileStatus.APPROVED ||
+          latestProfile.privilegeTierId !== profile.privilegeTierId
+        ) {
           throw new BadRequestException(
-            'Wallet currency does not match the seller tier currency',
+            'Your seller tier changed. Reload before upgrading.',
           );
         }
+        if (upgradeFee.gt(0)) {
+          const wallet = await tx.walletAccount.upsert({
+            where: { userId },
+            update: {},
+            create: {
+              userId,
+              currency: targetTier.currency,
+            },
+          });
 
-        if (new Prisma.Decimal(wallet.balance).lt(upgradeFee)) {
-          throw new BadRequestException(
-            'Insufficient wallet balance for the seller tier upgrade',
-          );
+          if (wallet.currency !== targetTier.currency) {
+            throw new BadRequestException(
+              'Wallet currency does not match the seller tier currency',
+            );
+          }
+
+          if (new Prisma.Decimal(wallet.balance).lt(upgradeFee)) {
+            throw new BadRequestException(
+              'Insufficient wallet balance for the seller tier upgrade',
+            );
+          }
+
+          const [debitedWallet] = await tx.walletAccount.updateManyAndReturn({
+            where: {
+              id: wallet.id,
+              currency: targetTier.currency,
+              balance: { gte: upgradeFee },
+            },
+            data: { balance: { decrement: upgradeFee } },
+          });
+          if (!debitedWallet) {
+            throw new BadRequestException(
+              'Insufficient wallet balance for the seller tier upgrade',
+            );
+          }
+          const nextBalance = new Prisma.Decimal(debitedWallet.balance);
+          const paidAt = new Date();
+          const transaction = await tx.transaction.create({
+            data: {
+              userId,
+              type: TransactionType.SELLER_LEVEL_UPGRADE,
+              status: TransactionStatus.SUCCEEDED,
+              amount: upgradeFee,
+              currency: targetTier.currency,
+              provider: 'wallet',
+              providerRef: `wallet-upgrade:${userId}:${targetTier.id}:${paidAt.getTime()}`,
+              metadata: {
+                previousTierId: currentTier.id,
+                previousTierCode: currentTier.code,
+                nextTierId: targetTier.id,
+                nextTierCode: targetTier.code,
+                paidAt: paidAt.toISOString(),
+                walletPaidAt: paidAt.toISOString(),
+              },
+            },
+          });
+
+          await tx.walletLedger.create({
+            data: {
+              walletId: wallet.id,
+              transactionId: transaction.id,
+              type: 'SELLER_LEVEL_UPGRADE',
+              amount: upgradeFee.mul(-1),
+              currency: targetTier.currency,
+              balanceAfter: nextBalance,
+              metadata: {
+                previousTierId: currentTier.id,
+                previousTierCode: currentTier.code,
+                nextTierId: targetTier.id,
+                nextTierCode: targetTier.code,
+              },
+            },
+          });
         }
 
-        const nextBalance = new Prisma.Decimal(wallet.balance).minus(
-          upgradeFee,
-        );
-        const paidAt = new Date();
-        const transaction = await tx.transaction.create({
+        return tx.sellerProfile.update({
+          where: { id: profile.id },
           data: {
-            userId,
-            type: TransactionType.SELLER_LEVEL_UPGRADE,
-            status: TransactionStatus.SUCCEEDED,
-            amount: upgradeFee,
-            currency: targetTier.currency,
-            provider: 'wallet',
-            providerRef: `wallet-upgrade:${userId}:${targetTier.id}:${paidAt.getTime()}`,
-            metadata: {
-              previousTierId: currentTier.id,
-              previousTierCode: currentTier.code,
-              nextTierId: targetTier.id,
-              nextTierCode: targetTier.code,
-              paidAt: paidAt.toISOString(),
-              walletPaidAt: paidAt.toISOString(),
-            },
+            privilegeTierId: targetTier.id,
+            reviewMetadata: toJsonValue({
+              ...this.asRecord(profile.reviewMetadata),
+              upgradedAt: new Date().toISOString(),
+              upgradedFromTierId: currentTier.id,
+              upgradedToTierId: targetTier.id,
+            }),
           },
+          include: sellerProfileInclude,
         });
-
-        await tx.walletAccount.update({
-          where: { id: wallet.id },
-          data: {
-            balance: nextBalance,
-          },
-        });
-
-        await tx.walletLedger.create({
-          data: {
-            walletId: wallet.id,
-            transactionId: transaction.id,
-            type: 'SELLER_LEVEL_UPGRADE',
-            amount: upgradeFee.mul(-1),
-            currency: targetTier.currency,
-            balanceAfter: nextBalance,
-            metadata: {
-              previousTierId: currentTier.id,
-              previousTierCode: currentTier.code,
-              nextTierId: targetTier.id,
-              nextTierCode: targetTier.code,
-            },
-          },
-        });
-      }
-
-      return tx.sellerProfile.update({
-        where: { id: profile.id },
-        data: {
-          privilegeTierId: targetTier.id,
-          reviewMetadata: toJsonValue({
-            ...this.asRecord(profile.reviewMetadata),
-            upgradedAt: new Date().toISOString(),
-            upgradedFromTierId: currentTier.id,
-            upgradedToTierId: targetTier.id,
-          }),
-        },
-        include: sellerProfileInclude,
-      });
-    });
+      },
+    );
 
     await this.syncLegacySellerPriorityTier(upgradedProfile.userId);
     await this.synchronizeUserSearchProjection(
@@ -1402,6 +1474,9 @@ export class SellerProfilesService implements OnModuleInit {
     if (!badgeType) {
       throw new NotFoundException('Seller badge type not found');
     }
+    if (dto.expiresAt && new Date(dto.expiresAt) <= new Date()) {
+      throw new BadRequestException('Badge expiry must be in the future');
+    }
 
     return this.prisma.sellerBadgeAssignment.upsert({
       where: {
@@ -1436,6 +1511,7 @@ export class SellerProfilesService implements OnModuleInit {
       select: {
         id: true,
         sellerProfileId: true,
+        badgeType: { select: { slug: true } },
       },
     });
 
@@ -1446,6 +1522,18 @@ export class SellerProfilesService implements OnModuleInit {
     await this.prisma.sellerBadgeAssignment.delete({
       where: { id: assignmentId },
     });
+    if (assignment.badgeType.slug === 'verified-seller') {
+      const profile = await this.prisma.sellerProfile.update({
+        where: { id: sellerProfileId },
+        data: { verifiedSellerStatus: VerifiedSellerStatus.NOT_REQUESTED },
+        include: sellerProfileInclude,
+      });
+      await this.syncLegacySellerPriorityTier(profile.userId);
+      await this.synchronizeUserSearchProjection(
+        profile,
+        'verified badge removal',
+      );
+    }
 
     return { deleted: true };
   }
@@ -1499,42 +1587,72 @@ export class SellerProfilesService implements OnModuleInit {
       );
     }
 
-    const exactQuota = categoryId
-      ? fallbackTier.categoryQuotas.find(
-          (quota) => quota.categoryId === categoryId,
-        )
-      : undefined;
-    let inheritedQuota = exactQuota;
-
-    if (!inheritedQuota && categoryId) {
-      const category = await this.prisma.category.findUnique({
-        where: { id: categoryId },
-        select: { parentId: true },
-      });
-
-      if (category?.parentId) {
-        inheritedQuota = fallbackTier.categoryQuotas.find(
-          (quota) => quota.categoryId === category.parentId,
-        );
-      }
+    if (!fallbackTier.isActive) {
+      throw new BadRequestException(
+        'Your seller tier is inactive. Contact an administrator.',
+      );
     }
-
-    const appliedQuota = inheritedQuota ?? null;
-
+    const categories = await this.prisma.category.findMany({
+      select: { id: true, parentId: true },
+    });
+    const parents = new Map(
+      categories.map((category) => [category.id, category.parentId]),
+    );
+    const quotas = new Map(
+      fallbackTier.categoryQuotas.map((quota) => [quota.categoryId, quota]),
+    );
+    if (categoryId && !parents.has(categoryId)) {
+      throw new NotFoundException('Category not found');
+    }
+    type RuleField =
+      | 'monthlyFreeListingLimit'
+      | 'activeListingLimit'
+      | 'pendingListingLimit'
+      | 'paidListingFee';
+    const sourceFor = (
+      id: string | undefined,
+      field: RuleField,
+    ): string | null => {
+      const visited = new Set<string>();
+      while (id && !visited.has(id)) {
+        visited.add(id);
+        if (quotas.get(id)?.[field] != null) return id;
+        id = parents.get(id) ?? undefined;
+      }
+      return null;
+    };
+    const effective = <K extends RuleField>(field: K) => {
+      const source = sourceFor(categoryId, field);
+      return source ? quotas.get(source)![field]! : fallbackTier[field];
+    };
+    const scope = (field: RuleField) =>
+      categories
+        .filter(
+          (category) =>
+            sourceFor(category.id, field) === sourceFor(categoryId, field),
+        )
+        .map((category) => category.id);
     return {
       tierId: fallbackTier.id,
       tierCode: fallbackTier.code,
       tierName: fallbackTier.name,
-      monthlyFreeListingLimit:
-        appliedQuota?.monthlyFreeListingLimit ??
-        fallbackTier.monthlyFreeListingLimit,
-      activeListingLimit:
-        appliedQuota?.activeListingLimit ?? fallbackTier.activeListingLimit,
-      pendingListingLimit:
-        appliedQuota?.pendingListingLimit ?? fallbackTier.pendingListingLimit,
-      paidListingFee:
-        appliedQuota?.paidListingFee ?? fallbackTier.paidListingFee,
+      monthlyFreeListingLimit: effective('monthlyFreeListingLimit'),
+      activeListingLimit: effective('activeListingLimit'),
+      pendingListingLimit: effective('pendingListingLimit'),
+      paidListingFee: effective('paidListingFee'),
       currency: fallbackTier.currency,
+      freeQuotaCategoryIds: scope('monthlyFreeListingLimit'),
+      activeQuotaCategoryIds: scope('activeListingLimit'),
+      pendingQuotaCategoryIds: scope('pendingListingLimit'),
+      ruleSources: {
+        monthlyFreeListingLimit: sourceFor(
+          categoryId,
+          'monthlyFreeListingLimit',
+        ),
+        activeListingLimit: sourceFor(categoryId, 'activeListingLimit'),
+        pendingListingLimit: sourceFor(categoryId, 'pendingListingLimit'),
+        paidListingFee: sourceFor(categoryId, 'paidListingFee'),
+      },
     };
   }
 
@@ -1549,39 +1667,38 @@ export class SellerProfilesService implements OnModuleInit {
     }
 
     this.defaultsPromise = this.prisma
-      .withConnectionRetry(
-        async () => {
-          await this.prisma.marketplaceSetting.upsert({
-            where: { key: sellerFormSettingKey },
+      .withConnectionRetry(async () => {
+        await this.prisma.marketplaceSetting.upsert({
+          where: { key: sellerFormSettingKey },
+          update: {},
+          create: {
+            key: sellerFormSettingKey,
+            value: defaultSellerFormDefinition,
+          },
+        });
+
+        for (const tier of defaultPrivilegeTiers) {
+          await this.prisma.sellerPrivilegeTier.upsert({
+            where: { code: tier.code },
             update: {},
             create: {
-              key: sellerFormSettingKey,
-              value: defaultSellerFormDefinition,
+              ...tier,
+              paidListingFee: new Prisma.Decimal(tier.paidListingFee),
+              sellerLevelUpgradeFee: new Prisma.Decimal(
+                tier.sellerLevelUpgradeFee,
+              ),
             },
           });
+        }
 
-          for (const tier of defaultPrivilegeTiers) {
-            await this.prisma.sellerPrivilegeTier.upsert({
-              where: { code: tier.code },
-              update: {},
-              create: {
-                ...tier,
-                paidListingFee: new Prisma.Decimal(tier.paidListingFee),
-                sellerLevelUpgradeFee: new Prisma.Decimal(tier.sellerLevelUpgradeFee),
-              },
-            });
-          }
-
-          for (const badge of defaultBadges) {
-            await this.prisma.sellerBadgeType.upsert({
-              where: { slug: badge.slug },
-              update: {},
-              create: badge,
-            });
-          }
-        },
-        'Database is temporarily unavailable while initializing seller defaults.',
-      )
+        for (const badge of defaultBadges) {
+          await this.prisma.sellerBadgeType.upsert({
+            where: { slug: badge.slug },
+            update: {},
+            create: badge,
+          });
+        }
+      }, 'Database is temporarily unavailable while initializing seller defaults.')
       .then(() => {
         this.defaultsEnsured = true;
       })

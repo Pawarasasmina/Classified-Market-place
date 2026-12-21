@@ -127,8 +127,11 @@ export class ListingsController {
 
   @Get('me/quota')
   @UseGuards(JwtAuthGuard)
-  getMyListingQuota(@CurrentUser() user: { id: string }) {
-    return this.listingsService.getMyListingQuota(user.id);
+  getMyListingQuota(
+    @CurrentUser() user: { id: string },
+    @Query() query: QueryListingsDto,
+  ) {
+    return this.listingsService.getMyListingQuota(user.id, query.categorySlug);
   }
 
   @Get('me/saved')
@@ -204,6 +207,31 @@ export class ListingsController {
     @Body() dto: CompleteListingPaymentDto,
   ) {
     return this.listingsService.markListingPaymentSucceeded(user, id, dto);
+  }
+
+  @Get('me/items/:id/fee-decision')
+  @UseGuards(JwtAuthGuard)
+  getFeeDecision(
+    @CurrentUser() user: { id: string; role: string },
+    @Param('id') id: string,
+  ) {
+    return this.listingsService.getListingFeeDecisionForActor(user, id);
+  }
+
+  @Post(':id/payment/wallet')
+  @UseGuards(JwtAuthGuard)
+  payListingFromWallet(
+    @CurrentUser() user: { id: string; role: string },
+    @Param('id') id: string,
+  ) {
+    return this.listingsService.payListingFeeFromWallet(user, id);
+  }
+
+  @Post('admin/reconcile-pending-charges')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...rolesForPermission('WALLETS_WRITE'))
+  reconcilePendingCharges() {
+    return this.listingsService.reconcileLegacyListingCharges();
   }
 
   @Post('images')

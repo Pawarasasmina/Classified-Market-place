@@ -2,6 +2,7 @@ import { ForbiddenException, type ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { rolesForPermission } from '../admin-permissions';
 import { RolesGuard } from './roles.guard';
+import { AuditLogsService } from '../../audit-logs/audit-logs.service';
 
 describe('RolesGuard', () => {
   const createContext = (role?: string) =>
@@ -80,5 +81,40 @@ describe('RolesGuard', () => {
     expect(() => guard.canActivate(createContext())).toThrow(
       ForbiddenException,
     );
+  });
+
+  it('audits denied direct URL attempts before interceptors run, without recording query secrets', () => {
+    const reflector = {
+      getAllAndOverride: jest
+        .fn()
+        .mockReturnValue(rolesForPermission('TRANSACTIONS_READ')),
+    } as unknown as Reflector;
+    const audit = { record: jest.fn().mockResolvedValue(undefined) };
+    const guard = new RolesGuard(
+      reflector,
+      audit as unknown as AuditLogsService,
+    );
+    const context = {
+      getHandler: jest.fn(),
+      getClass: jest.fn(),
+      switchToHttp: () => ({
+        getRequest: () => ({
+          user: { id: 'support-1', role: 'SUPPORT' },
+          method: 'GET',
+          originalUrl: '/admin/reports/reconciliation?token=secret',
+        }),
+      }),
+    } as unknown as ExecutionContext;
+    expect(() => guard.canActivate(context)).toThrow(ForbiddenException);
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actorId: 'support-1',
+        path: '/admin/reports/reconciliation',
+        action: 'admin_access_denied',
+        success: false,
+        statusCode: 403,
+      }),
+    );
+    expect(JSON.stringify(audit.record.mock.calls)).not.toContain('secret');
   });
 });

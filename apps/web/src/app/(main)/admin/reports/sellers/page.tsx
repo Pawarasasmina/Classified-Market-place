@@ -39,7 +39,7 @@ function formatMoney(value: number) {
   return new Intl.NumberFormat("en", {
     style: "currency",
     currency: "AED",
-    maximumFractionDigits: 0,
+    maximumFractionDigits: 2,
   }).format(value);
 }
 
@@ -91,7 +91,7 @@ export default async function AdminSellerReportPage(
           <>
           {canEmailReports ? (
             <AdminReportEmailForm
-              filters={{ days: selectedDays, take: 100 }}
+              filters={{ from: report.range.from, to: report.range.to, take: 100 }}
               message={searchParams.message}
               reportType="sellers"
               returnTo={returnTo}

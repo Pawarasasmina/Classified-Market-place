@@ -43,6 +43,7 @@ import {
   type ApiListing,
   type ApiListingPaymentMode,
   type ApiListingQuota,
+  type ApiListingFeeDecision,
   type ApiListingReport,
   type ApiListingStatus,
   type ApiReportStatus,
@@ -176,6 +177,7 @@ type CategoryIncomeReportQuery = {
 };
 
 export type AdminReportEmailType =
+  | "reconciliation"
   | "monitoring"
   | "active-listings"
   | "paid-listings"
@@ -195,6 +197,24 @@ export type AdminReportEmailFilters = {
   take?: number;
   topTake?: number;
 };
+
+export type FinanceReconciliationReport = {
+  generatedAt: string;
+  range: { from: string; to: string };
+  policy: string;
+  totals: Array<{ currency: string; listingFees: string; boosts: string; sellerUpgrades: string; revenue: string; topUps: string; refunded: string }>;
+  dimensions: Array<{ dimension: string; entityId: string; currency: string; listingFees: string; boosts: string; sellerUpgrades: string; revenue: string }>;
+  discrepancies: Array<{ transactionId: string; reason: string }>;
+  walletBalances: Array<{ walletId: string; userId: string; currency: string; balance: string; ledgerBalance: string; difference: string; foreignCurrencyLedger: boolean }>;
+  transactions: Array<Record<string, unknown>>;
+};
+
+export function fetchFinanceReconciliation(accessToken: string, filters: { from?: string; to?: string }) {
+  const params = new URLSearchParams();
+  if (filters.from) params.set("from", filters.from);
+  if (filters.to) params.set("to", filters.to);
+  return apiRequest<FinanceReconciliationReport>(`/admin/reports/reconciliation?${params}`, { accessToken });
+}
 
 export type SendAdminReportEmailPayload = {
   recipients: string[];
@@ -313,6 +333,7 @@ type AuthResponse = {
 
 type RegisterResponse = {
   message: string;
+  emailDelivery?: "accepted" | "sandbox" | "failed";
   email: string;
   emailVerificationPreviewUrl?: string | null;
   user: ApiUser;
@@ -1197,7 +1218,7 @@ export async function fetchAdminSellerReviews(
 export async function moderateSellerReview(
   accessToken: string,
   ratingId: string,
-  payload: { status: ApiSellerReviewStatus; note?: string },
+  payload: { status: ApiSellerReviewStatus; note?: string; expectedUpdatedAt?: string },
 ) {
   return apiRequest<ApiSellerRating>(
     `/seller-ratings/admin/reviews/${ratingId}`,
@@ -1347,9 +1368,10 @@ export async function fetchMySavedListings(accessToken: string) {
   return listings.map(mapListing);
 }
 
-export async function fetchMyListingQuota(accessToken: string) {
+export async function fetchMyListingQuota(accessToken: string, categorySlug?: string) {
   return apiRequest<ApiListingQuota>("/listings/me/quota", {
     accessToken,
+    searchParams: { categorySlug },
   });
 }
 
@@ -2097,6 +2119,10 @@ export async function fetchReceivedSellerRatings(accessToken: string) {
   });
 }
 
+export function fetchSellerRatingEligibility(accessToken: string, listingId: string) {
+  return apiRequest<{ eligible: boolean; reason: string | null }>(`/seller-ratings/listings/${listingId}/eligibility`, { accessToken });
+}
+
 export async function fetchMySellerRating(
   accessToken: string,
   listingId: string,
@@ -2287,6 +2313,7 @@ export async function registerUser(payload: {
   return {
     message: response.message,
     email: response.email,
+    emailDelivery: response.emailDelivery,
     emailVerificationPreviewUrl: response.emailVerificationPreviewUrl,
     user: mapSessionUser(response.user),
   };
@@ -2475,6 +2502,7 @@ export async function createListing(
   return {
     listing: mapListing(listing),
     payment: listing.payment,
+    feeDecision: listing.feeDecision,
   };
 }
 
@@ -2571,6 +2599,16 @@ export async function completeListingPayment(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   }).then(mapTransaction);
+}
+
+export type ListingFeeDecision = ApiListingFeeDecision;
+
+export function fetchListingFeeDecision(accessToken: string, listingId: string) {
+  return apiRequest<ListingFeeDecision>(`/listings/me/items/${listingId}/fee-decision`, { accessToken });
+}
+
+export function payListingFromWallet(accessToken: string, listingId: string) {
+  return apiRequest<{ feeDecision: ListingFeeDecision }>(`/listings/${listingId}/payment/wallet`, { method: "POST", accessToken });
 }
 
 export async function moderateListing(

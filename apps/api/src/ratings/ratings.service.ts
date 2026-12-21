@@ -1,10 +1,13 @@
+import { withSellerQuotaLock } from '../common/seller-quota-lock';
+import { hasQualifyingSellerInteraction } from './rating-eligibility';
 import {
   ForbiddenException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { ListingStatus, SellerReviewStatus } from '@prisma/client';
+import { ListingStatus, SellerReviewStatus, Prisma } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
 import { hasAnyAdminPermission } from '../common/admin-permissions';
 import { PrismaService } from '../prisma/prisma.service';
@@ -22,6 +25,20 @@ const rateableStatuses: ListingStatus[] = [
   ListingStatus.SOLD,
 ];
 
+const publicRatingSelect = {
+  id: true,
+  sellerId: true,
+  raterId: true,
+  listingId: true,
+  stars: true,
+  review: true,
+  reviewStatus: true,
+  createdAt: true,
+  updatedAt: true,
+  listing: { select: { id: true, title: true } },
+  rater: { select: { id: true, displayName: true, avatarUrl: true } },
+} satisfies Prisma.SellerRatingSelect;
+
 @Injectable()
 export class RatingsService {
   private readonly logger = new Logger(RatingsService.name);
@@ -32,51 +49,23 @@ export class RatingsService {
     private readonly usersIndexer?: UsersIndexer,
   ) {}
 
-  private async synchronizeSellerSearchProjection(
-    sellerId: string,
-    summary: {
-      averageRating: number | null;
-      reviewCount: number;
-      reputationScore: number;
-    },
-  ) {
-    if (!this.usersIndexer) {
-      this.logger.warn(
-        `User Elasticsearch sync skipped for ${sellerId}: indexer is unavailable`,
-      );
-      return;
-    }
-
-    const [user, activeListings] = await Promise.all([
-      this.prisma.user.findUnique({
-        where: { id: sellerId },
-        include: {
-          sellerProfile: {
-            include: {
-              privilegeTier: true,
-            },
-          },
-          _count: {
-            select: {
-              listings: true,
-              sellerRatingsReceived: true,
-            },
-          },
-        },
-      }),
-      this.prisma.listing.count({
-        where: { sellerId, status: ListingStatus.ACTIVE },
-      }),
-    ]);
-
-    if (!user) {
-      this.logger.warn(
-        `User Elasticsearch sync skipped for ${sellerId}: user not found`,
-      );
-      return;
-    }
-
+  private async synchronizeSellerSearchProjection(sellerId: string) {
+    if (!this.usersIndexer) return;
     try {
+      const [user, activeListings, summary] = await Promise.all([
+        this.prisma.user.findUnique({
+          where: { id: sellerId },
+          include: {
+            sellerProfile: { include: { privilegeTier: true } },
+            _count: { select: { listings: true } },
+          },
+        }),
+        this.prisma.listing.count({
+          where: { sellerId, status: ListingStatus.ACTIVE },
+        }),
+        this.buildSellerSummary(sellerId),
+      ]);
+      if (!user) return;
       await this.usersIndexer.indexUser({
         ...user,
         averageRating: summary.averageRating,
@@ -84,12 +73,9 @@ export class RatingsService {
         activeListings,
         reputationScore: summary.reputationScore,
       });
-      this.logger.log(
-        `User ${sellerId} indexed in Elasticsearch after seller rating update`,
-      );
     } catch (error) {
       this.logger.error(
-        `Failed to synchronize user ${sellerId} with Elasticsearch after seller rating update: ${this.getSafeElasticsearchErrorMessage(error)}`,
+        `Could not synchronize seller rating projection: ${this.getSafeElasticsearchErrorMessage(error)}`,
       );
     }
   }
@@ -116,38 +102,24 @@ export class RatingsService {
   }
 
   async listAdminSummaries() {
-    const [summaries, reviewCounts] = await Promise.all([
-      this.prisma.sellerRating.groupBy({
-        by: ['sellerId'],
-        _avg: { stars: true },
-        _count: { _all: true },
-      }),
-      this.prisma.sellerRating.groupBy({
-        by: ['sellerId'],
-        where: {
-          review: { not: null },
-          reviewStatus: SellerReviewStatus.APPROVED,
-        },
-        _count: { _all: true },
-      }),
-    ]);
-    const approvedReviewCounts = new Map(
-      reviewCounts.map((summary) => [summary.sellerId, summary._count._all]),
-    );
-
-    return summaries.map((summary) => ({
-      sellerId: summary.sellerId,
-      averageRating: this.roundRating(summary._avg.stars),
-      ratingCount: summary._count._all,
-      reviewCount: approvedReviewCounts.get(summary.sellerId) ?? 0,
-      reputationScore: this.toReputationScore(summary._avg.stars),
+    const summaries = await this.prisma.sellerRating.groupBy({
+      by: ['sellerId'],
+      where: { reviewStatus: SellerReviewStatus.APPROVED },
+      _avg: { stars: true },
+      _count: { _all: true, review: true },
+    });
+    return summaries.map((row) => ({
+      sellerId: row.sellerId,
+      averageRating: this.roundRating(row._avg.stars),
+      ratingCount: row._count._all,
+      reviewCount: row._count.review,
+      reputationScore: this.toReputationScore(row._avg.stars),
     }));
   }
 
   listAdminReviews(status?: SellerReviewStatus) {
     return this.prisma.sellerRating.findMany({
       where: {
-        review: { not: null },
         ...(status ? { reviewStatus: status } : {}),
       },
       orderBy: [{ reviewStatus: 'asc' }, { updatedAt: 'desc' }],
@@ -175,14 +147,7 @@ export class RatingsService {
       },
       orderBy: { updatedAt: 'desc' },
       take: 20,
-      include: {
-        listing: {
-          select: { id: true, title: true },
-        },
-        rater: {
-          select: { id: true, displayName: true, avatarUrl: true },
-        },
-      },
+      select: publicRatingSelect,
     });
   }
 
@@ -201,19 +166,41 @@ export class RatingsService {
     return this.prisma.sellerRating.findMany({
       where: {
         sellerId,
-        OR: [{ review: null }, { reviewStatus: SellerReviewStatus.APPROVED }],
+        reviewStatus: SellerReviewStatus.APPROVED,
       },
       orderBy: { updatedAt: 'desc' },
       take: 20,
-      include: {
-        listing: {
-          select: { id: true, title: true },
-        },
-        rater: {
-          select: { id: true, displayName: true, avatarUrl: true },
-        },
-      },
+      select: publicRatingSelect,
     });
+  }
+
+  async getListingRatingEligibility(actor: ActingUser, listingId: string) {
+    const listing = await this.prisma.listing.findUnique({
+      where: { id: listingId },
+      select: { sellerId: true, status: true },
+    });
+    if (!listing || !rateableStatuses.includes(listing.status))
+      return {
+        eligible: false,
+        reason: 'This listing is not currently available for ratings.',
+      };
+    if (listing.sellerId === actor.id || hasAnyAdminPermission(actor.role))
+      return {
+        eligible: false,
+        reason: 'You cannot rate your own seller profile or rate as staff.',
+      };
+    const eligible = await hasQualifyingSellerInteraction(
+      this.prisma,
+      actor.id,
+      listing.sellerId,
+      listingId,
+    );
+    return {
+      eligible,
+      reason: eligible
+        ? null
+        : 'Exchange messages with the seller or have your offer accepted before rating this listing.',
+    };
   }
 
   async upsertListingRating(
@@ -243,52 +230,82 @@ export class RatingsService {
       throw new ForbiddenException('You cannot rate your own seller profile');
     }
 
-    const existing = await this.prisma.sellerRating.findUnique({
-      where: {
-        raterId_listingId: {
-          raterId: actor.id,
-          listingId,
-        },
-      },
-    });
-    const review = dto.review?.trim() || null;
-    const reviewChanged = existing?.review !== review;
-    const reviewStatus = review
-      ? reviewChanged
-        ? SellerReviewStatus.PENDING
-        : (existing?.reviewStatus ?? SellerReviewStatus.PENDING)
-      : SellerReviewStatus.APPROVED;
-    const reviewModerationFields = reviewChanged
-      ? {
-          reviewModerationNote: null,
-          reviewModeratedAt: null,
-          reviewModeratedById: null,
+    const { existing, review, reviewChanged, reviewStatus, rating, summary } =
+      await withSellerQuotaLock(this.prisma, listing.sellerId, async (tx) => {
+        if (
+          !(await hasQualifyingSellerInteraction(
+            tx,
+            actor.id,
+            listing.sellerId,
+            listingId,
+          ))
+        ) {
+          throw new ForbiddenException(
+            'A qualifying interaction with this seller is required before rating',
+          );
         }
-      : {};
+        const existing = await tx.sellerRating.findUnique({
+          where: {
+            raterId_listingId: {
+              raterId: actor.id,
+              listingId,
+            },
+          },
+        });
+        const review = dto.review?.trim() || null;
+        const reviewChanged = existing?.review !== review;
+        const contentChanged =
+          reviewChanged ||
+          Boolean(existing && existing.stars !== dto.stars) ||
+          existing?.reviewModerationNote === 'Withdrawn by buyer';
+        const reviewStatus = existing
+          ? contentChanged
+            ? SellerReviewStatus.PENDING
+            : existing.reviewStatus
+          : review
+            ? SellerReviewStatus.PENDING
+            : SellerReviewStatus.APPROVED;
+        const reviewModerationFields = contentChanged
+          ? {
+              reviewModerationNote: null,
+              reviewModeratedAt: null,
+              reviewModeratedById: null,
+            }
+          : {};
 
-    const rating = await this.prisma.sellerRating.upsert({
-      where: {
-        raterId_listingId: {
-          raterId: actor.id,
-          listingId,
-        },
-      },
-      update: {
-        stars: dto.stars,
-        review,
-        reviewStatus,
-        ...reviewModerationFields,
-      },
-      create: {
-        listingId,
-        sellerId: listing.sellerId,
-        raterId: actor.id,
-        stars: dto.stars,
-        review,
-        reviewStatus,
-      },
-    });
-    const summary = await this.syncSellerSummary(listing.sellerId);
+        const rating = await tx.sellerRating.upsert({
+          where: {
+            raterId_listingId: {
+              raterId: actor.id,
+              listingId,
+            },
+          },
+          update: {
+            stars: dto.stars,
+            review,
+            reviewStatus,
+            ...reviewModerationFields,
+          },
+          create: {
+            listingId,
+            sellerId: listing.sellerId,
+            raterId: actor.id,
+            stars: dto.stars,
+            review,
+            reviewStatus,
+          },
+        });
+        const summary = await this.syncSellerSummary(listing.sellerId, tx);
+        return {
+          existing,
+          review,
+          reviewChanged,
+          reviewStatus,
+          rating,
+          summary,
+        };
+      });
+    await this.synchronizeSellerSearchProjection(listing.sellerId);
 
     if (!existing || existing.stars !== dto.stars || reviewChanged) {
       try {
@@ -299,7 +316,7 @@ export class RatingsService {
           listingId,
           listingTitle: listing.title,
           stars: dto.stars,
-          review,
+          review: reviewStatus === SellerReviewStatus.APPROVED ? review : null,
           reviewStatus,
           updated: Boolean(existing),
           averageRating: summary.averageRating,
@@ -316,25 +333,29 @@ export class RatingsService {
   }
 
   async removeListingRating(raterId: string, listingId: string) {
-    const rating = await this.prisma.sellerRating.findUnique({
-      where: {
-        raterId_listingId: {
-          raterId,
-          listingId,
-        },
-      },
+    const existing = await this.prisma.sellerRating.findUnique({
+      where: { raterId_listingId: { raterId, listingId } },
     });
-
-    if (!rating) {
-      throw new NotFoundException('Rating not found');
-    }
-
-    await this.prisma.sellerRating.delete({ where: { id: rating.id } });
-
-    return {
-      deleted: true,
-      summary: await this.syncSellerSummary(rating.sellerId),
-    };
+    if (!existing) throw new NotFoundException('Rating not found');
+    const summary = await withSellerQuotaLock(
+      this.prisma,
+      existing.sellerId,
+      async (tx) => {
+        await tx.sellerRating.update({
+          where: { id: existing.id },
+          data: {
+            review: null,
+            reviewStatus: SellerReviewStatus.HIDDEN,
+            reviewModerationNote: 'Withdrawn by buyer',
+            reviewModeratedAt: new Date(),
+            reviewModeratedById: raterId,
+          },
+        });
+        return this.syncSellerSummary(existing.sellerId, tx);
+      },
+    );
+    await this.synchronizeSellerSearchProjection(existing.sellerId);
+    return { deleted: true, summary };
   }
 
   async moderateReview(
@@ -342,104 +363,131 @@ export class RatingsService {
     ratingId: string,
     dto: ModerateSellerReviewDto,
   ) {
-    const rating = await this.prisma.sellerRating.findUnique({
+    const existing = await this.prisma.sellerRating.findUnique({
       where: { id: ratingId },
-      select: { id: true, review: true },
     });
-
-    if (!rating?.review) {
-      throw new NotFoundException('Written seller review not found');
-    }
-
-    return this.prisma.sellerRating.update({
-      where: { id: ratingId },
-      data: {
-        reviewStatus: dto.status,
-        reviewModerationNote: dto.note?.trim() || null,
-        reviewModeratedAt: new Date(),
-        reviewModeratedById: actor.id,
+    if (!existing) throw new NotFoundException('Seller review not found');
+    const result = await withSellerQuotaLock(
+      this.prisma,
+      existing.sellerId,
+      async (tx) => {
+        const current = await tx.sellerRating.findUnique({
+          where: { id: ratingId },
+        });
+        if (!current) throw new NotFoundException('Seller review not found');
+        if (
+          dto.expectedUpdatedAt &&
+          current.updatedAt.getTime() !==
+            new Date(dto.expectedUpdatedAt).getTime()
+        )
+          throw new ConflictException(
+            'This review changed. Reload before moderating it.',
+          );
+        if (
+          dto.status === SellerReviewStatus.APPROVED &&
+          (current.raterId === current.sellerId ||
+            !(await hasQualifyingSellerInteraction(
+              tx,
+              current.raterId,
+              current.sellerId,
+              current.listingId,
+            )))
+        ) {
+          throw new ForbiddenException(
+            'This rating has no qualifying interaction and cannot be approved',
+          );
+        }
+        const rating = await tx.sellerRating.update({
+          where: { id: ratingId },
+          data: {
+            reviewStatus: dto.status,
+            reviewModerationNote: dto.note?.trim() || null,
+            reviewModeratedAt: new Date(),
+            reviewModeratedById: actor.id,
+          },
+          include: {
+            listing: { select: { id: true, title: true } },
+            seller: {
+              select: { id: true, displayName: true, avatarUrl: true },
+            },
+            rater: { select: { id: true, displayName: true, avatarUrl: true } },
+          },
+        });
+        return {
+          rating,
+          summary: await this.syncSellerSummary(existing.sellerId, tx),
+        };
       },
-      include: {
-        listing: {
-          select: { id: true, title: true },
-        },
-        seller: {
-          select: { id: true, displayName: true, avatarUrl: true },
-        },
-        rater: {
-          select: { id: true, displayName: true, avatarUrl: true },
-        },
-      },
-    });
+    );
+    await this.synchronizeSellerSearchProjection(existing.sellerId);
+    return result.rating;
   }
 
   async deleteReview(actor: { id: string }, ratingId: string) {
-    const rating = await this.prisma.sellerRating.findUnique({
+    const existing = await this.prisma.sellerRating.findUnique({
       where: { id: ratingId },
-      select: { id: true, review: true },
     });
-
-    if (!rating?.review) {
-      throw new NotFoundException('Written seller review not found');
-    }
-
-    return this.prisma.sellerRating.update({
-      where: { id: ratingId },
-      data: {
-        review: null,
-        reviewStatus: SellerReviewStatus.APPROVED,
-        reviewModerationNote: null,
-        reviewModeratedAt: new Date(),
-        reviewModeratedById: actor.id,
+    if (!existing) throw new NotFoundException('Seller review not found');
+    const result = await withSellerQuotaLock(
+      this.prisma,
+      existing.sellerId,
+      async (tx) => {
+        const rating = await tx.sellerRating.update({
+          where: { id: ratingId },
+          data: {
+            review: null,
+            reviewStatus: SellerReviewStatus.HIDDEN,
+            reviewModerationNote: 'Removed by moderator',
+            reviewModeratedAt: new Date(),
+            reviewModeratedById: actor.id,
+          },
+        });
+        return {
+          rating,
+          summary: await this.syncSellerSummary(existing.sellerId, tx),
+        };
       },
-      include: {
-        listing: {
-          select: { id: true, title: true },
-        },
-        seller: {
-          select: { id: true, displayName: true, avatarUrl: true },
-        },
-        rater: {
-          select: { id: true, displayName: true, avatarUrl: true },
-        },
-      },
-    });
+    );
+    await this.synchronizeSellerSearchProjection(existing.sellerId);
+    return result.rating;
   }
 
-  private async buildSellerSummary(sellerId: string) {
-    const [aggregate, reviewCount] = await Promise.all([
-      this.prisma.sellerRating.aggregate({
-        where: { sellerId },
-        _avg: { stars: true },
-        _count: { _all: true },
-      }),
-      this.prisma.sellerRating.count({
-        where: {
-          sellerId,
-          review: { not: null },
-          reviewStatus: SellerReviewStatus.APPROVED,
-        },
-      }),
-    ]);
+  async refreshSellerSummary(sellerId: string) {
+    const summary = await withSellerQuotaLock(this.prisma, sellerId, (tx) =>
+      this.syncSellerSummary(sellerId, tx),
+    );
+    await this.synchronizeSellerSearchProjection(sellerId);
+    return summary;
+  }
 
+  private async buildSellerSummary(
+    sellerId: string,
+    db: Prisma.TransactionClient = this.prisma,
+  ) {
+    const aggregate = await db.sellerRating.aggregate({
+      where: { sellerId, reviewStatus: SellerReviewStatus.APPROVED },
+      _avg: { stars: true },
+      _count: { _all: true, review: true },
+    });
     return {
       sellerId,
       averageRating: this.roundRating(aggregate._avg.stars),
       ratingCount: aggregate._count._all,
-      reviewCount,
+      reviewCount: aggregate._count.review,
       reputationScore: this.toReputationScore(aggregate._avg.stars),
     };
   }
 
-  private async syncSellerSummary(sellerId: string) {
-    const summary = await this.buildSellerSummary(sellerId);
+  private async syncSellerSummary(
+    sellerId: string,
+    db: Prisma.TransactionClient = this.prisma,
+  ) {
+    const summary = await this.buildSellerSummary(sellerId, db);
 
-    await this.prisma.user.update({
+    await db.user.update({
       where: { id: sellerId },
       data: { reputationScore: summary.reputationScore },
     });
-
-    await this.synchronizeSellerSearchProjection(sellerId, summary);
 
     return summary;
   }

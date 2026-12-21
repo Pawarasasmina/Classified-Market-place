@@ -166,6 +166,12 @@ const adminNavigationSections: AdminNavigationSection[] = [
     description: "Monitoring, revenue, and safety reporting",
     items: [
       {
+        href: "/admin/reports/reconciliation",
+        label: "Finance Reconciliation",
+        description: "Reconcile transactions, seller/category income and wallet evidence by currency.",
+        permission: "TRANSACTIONS_READ",
+      },
+      {
         href: "/admin/reports",
         label: "Operations Overview",
         description: "Read the main monitoring dashboard.",
@@ -274,4 +280,12 @@ export function getAdminNavigationSections(role: string | null | undefined) {
       ),
     }))
     .filter((section) => section.items.length > 0);
+}
+
+export function canAccessAdminPath(role: string | null | undefined, path: string) {
+  const pathname = path.split("?")[0].replace(/\/$/, "");
+  const item = adminNavigationSections.flatMap((section) => section.items)
+    .filter((entry) => entry.href.startsWith("/admin") && (pathname === entry.href || pathname.startsWith(`${entry.href}/`)))
+    .sort((first, second) => second.href.length - first.href.length)[0];
+  return Boolean(item?.permission && hasAdminPermission(role, item.permission));
 }
