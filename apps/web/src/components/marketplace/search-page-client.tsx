@@ -1,5 +1,6 @@
 "use client";
 
+import { SearchKeyword } from "@/components/marketplace/search-keyword";
 import Link from "next/link";
 import { ListingImage } from "@/components/marketplace/listing-image";
 import { usePathname, useRouter } from "next/navigation";
@@ -7,6 +8,7 @@ import {
   useEffect,
   useMemo,
   useState,
+  useTransition,
   type ChangeEvent,
 } from "react";
 import {
@@ -28,6 +30,8 @@ import type {
 import { mapListing } from "@/lib/marketplace";
 
 type SearchPageClientProps = {
+  recoverListings: boolean;
+  filterError?: string;
   apiBaseUrl: string;
   categories: MarketplaceCategory[];
   listings: MarketplaceListing[];
@@ -248,6 +252,9 @@ function SearchResultCardModern({
 }) {
   const media = getListingMedia(listing);
   const href = previewHref(`/listings/${listing.id}`, customerPreview);
+  const features = listing.featureBullets.filter(
+    (feature) => feature !== listing.status && feature !== listing.location,
+  );
   const thumbnails = listing.imageUrls.slice(0, 3);
   const extraImages = Math.max(listing.imageUrls.length - 3, 0);
   const resolvedLocation = useResolvedLocationLabel({
@@ -271,11 +278,6 @@ function SearchResultCardModern({
               className="absolute inset-0"
               style={{ background: media.overlay }}
             />
-            <div className="absolute left-3 top-3 flex gap-2">
-              <span className="rounded-md bg-[var(--brand)] px-2.5 py-1 text-[0.62rem] font-black uppercase tracking-[0.12em] text-white">
-                Export Only
-              </span>
-            </div>
             <div className="absolute right-3 top-3 flex gap-2">
               <span className="rounded-full bg-white/92 p-1.5 text-[0.9rem] text-[var(--foreground)]">
                 ↗
@@ -318,16 +320,14 @@ function SearchResultCardModern({
                 </p>
                 {listing.isBoosted ? (
                   <span className="rounded-md bg-emerald-700 px-2.5 py-1 text-[0.62rem] font-black uppercase tracking-[0.12em] text-white">
-                    Car of the week
+                    {listing.boostLabel ?? "Promoted"}
                   </span>
                 ) : null}
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-2 text-[1.02rem] text-[var(--foreground)]">
                 <span>{listing.subcategory}</span>
                 <DotDivider />
-                <span>{listing.featureBullets[0] ?? listing.condition}</span>
-                <DotDivider />
-                <span>{listing.condition}</span>
+                <span>{listing.status}</span>
               </div>
             </div>
           </div>
@@ -339,24 +339,18 @@ function SearchResultCardModern({
             {listing.title}
           </Link>
 
-          <div className="flex flex-wrap gap-x-4 gap-y-2 text-sm text-[var(--foreground)]">
-            <span className="inline-flex items-center gap-1.5">
-              <span>◫</span>
-              {listing.featureBullets[1] ?? "2026"}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span>◌</span>
-              {listing.featureBullets[2] ?? "0 km"}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span>⌁</span>
-              {listing.featureBullets[3] ?? "Left Hand"}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span>◍</span>
-              GCC Specs
-            </span>
-          </div>
+          {features.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {features.map((feature) => (
+                <span
+                  key={feature}
+                  className="rounded-full border border-[var(--line)] bg-[var(--surface-strong)] px-3 py-1.5 text-xs font-semibold"
+                >
+                  {feature}
+                </span>
+              ))}
+            </div>
+          )}
 
           <p className="inline-flex items-center gap-1.5 text-[1rem] text-[var(--foreground)]">
             <span>⌖</span>
@@ -450,6 +444,8 @@ function AttributeInput({
 }
 
 export function SearchPageClient({
+  recoverListings: shouldRecoverListings,
+  filterError,
   apiBaseUrl,
   categories,
   listings,
@@ -470,8 +466,8 @@ export function SearchPageClient({
   const router = useRouter();
   const pathname = usePathname();
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [isNavigating, setIsNavigating] = useState(false);
-  const [resolvedListings, setResolvedListings] = useState(listings);
+  const [isNavigating, startNavigation] = useTransition();
+  const [resolvedListings, setResolvedListings] = useState<MarketplaceListing[]>([]);
   const [isRecoveringListings, setIsRecoveringListings] = useState(false);
   const [draft, setDraft] = useState<SearchDraftState>({
     q: query,
@@ -485,26 +481,6 @@ export function SearchPageClient({
     category: selectedCategorySlug ?? "",
     attributeValues,
   });
-
-  useEffect(() => {
-    setResolvedListings(listings);
-  }, [listings]);
-
-  useEffect(() => {
-    setIsNavigating(false);
-  }, [
-    attributeValues,
-    latitude,
-    listings,
-    location,
-    longitude,
-    maxPrice,
-    minPrice,
-    query,
-    radiusKilometers,
-    selectedCategorySlug,
-    sort,
-  ]);
 
   useEffect(() => {
     setDraft({
@@ -568,25 +544,7 @@ export function SearchPageClient({
   const breadcrumb = buildCategoryPath(selectedCategory, categoryBySlug);
 
   useEffect(() => {
-    const hasServerListings = listings.length > 0;
-    const hasSearchContext =
-      Boolean(selectedCategorySlug) ||
-      Boolean(query.trim()) ||
-      Boolean(location.trim()) ||
-      latitude != null ||
-      longitude != null ||
-      radiusKilometers != null ||
-      Boolean(minPrice.trim()) ||
-      Boolean(maxPrice.trim()) ||
-      Object.values(attributeValues).some((value) => value.trim().length > 0);
-
-    if (hasServerListings || isShowingRelatedListings) {
-      setIsRecoveringListings(false);
-      return;
-    }
-
-    if (!hasSearchContext) {
-      setResolvedListings(listings);
+    if (!shouldRecoverListings) {
       setIsRecoveringListings(false);
       return;
     }
@@ -594,6 +552,7 @@ export function SearchPageClient({
     const controller = new AbortController();
 
     async function recoverListings() {
+      setResolvedListings([]);
       setIsRecoveringListings(true);
 
       try {
@@ -631,23 +590,24 @@ export function SearchPageClient({
           params.set("maxPrice", maxPrice.trim());
         }
 
-        if (hasSearchContext && sort && sort !== "newest") {
-          params.set("sort", sort);
-        }
+        params.set("sort", sort);
 
+        const appliedFields = categoryBySlug.get(selectedCategorySlug ?? "")?.schema ?? [];
         const typedAttributeFilters = Object.fromEntries(
-          dynamicFields.flatMap((field) => {
+          appliedFields.flatMap((field) => {
             const value = attributeValues[field.key] ?? "";
             const typedValue = coerceAttributeValue(field, value);
             return typedValue === undefined ? [] : [[field.key, typedValue]];
           }),
         );
 
-        if (hasSearchContext && Object.keys(typedAttributeFilters).length > 0) {
+        if (Object.keys(typedAttributeFilters).length > 0) {
           params.set("attributeFilters", JSON.stringify(typedAttributeFilters));
         }
 
         params.set("take", "12");
+        params.set("includeAnalytics", "false");
+        params.set("includeSellerRatings", "false");
 
         const response = await fetch(
           `${apiBaseUrl.replace(/\/$/, "")}/listings?${params.toString()}`,
@@ -659,7 +619,7 @@ export function SearchPageClient({
         }
 
         const apiListings = (await response.json()) as ApiListing[];
-        setResolvedListings(apiListings.map(mapListing));
+        if (!controller.signal.aborted) setResolvedListings(apiListings.map(mapListing));
       } catch (error) {
         if ((error as Error).name !== "AbortError") {
           setResolvedListings([]);
@@ -679,10 +639,9 @@ export function SearchPageClient({
   }, [
     apiBaseUrl,
     attributeValues,
-    dynamicFields,
-    isShowingRelatedListings,
+    categoryBySlug,
+    shouldRecoverListings,
     latitude,
-    listings.length,
     location,
     longitude,
     maxPrice,
@@ -728,7 +687,7 @@ export function SearchPageClient({
       .replaceAll("Â·", "·"),
   );
 
-  const visibleListings = resolvedListings;
+  const visibleListings = shouldRecoverListings ? resolvedListings : listings;
 
   const resultTitle = selectedCategory?.name ?? "All listings";
 
@@ -745,7 +704,7 @@ export function SearchPageClient({
     }
     if (nextState.minPrice.trim()) params.set("minPrice", nextState.minPrice.trim());
     if (nextState.maxPrice.trim()) params.set("maxPrice", nextState.maxPrice.trim());
-    if (nextState.sort !== "newest") params.set("sort", nextState.sort);
+    params.set("sort", nextState.sort);
     if (customerPreview) params.set("view", "customer");
 
     for (const field of dynamicFields) {
@@ -760,8 +719,7 @@ export function SearchPageClient({
   }
 
   function navigate(nextState: SearchDraftState) {
-    setIsNavigating(true);
-    router.push(buildHref(nextState));
+    startNavigation(() => router.push(buildHref(nextState)));
     setDrawerOpen(false);
   }
 
@@ -839,6 +797,11 @@ export function SearchPageClient({
 
   return (
     <div className="page grid gap-6">
+      <form className="flex items-center gap-2" onSubmit={(event)=>{event.preventDefault();handleApply()}}>
+        <SearchKeyword value={draft.q} onChange={q=>setDraft(current=>({...current,q}))}
+          onSelect={q=>navigate({...draft,q})} placeholder="Search listings or sellers" className={inputClassName} />
+        <button type="submit" className="action-primary px-5 py-3 text-sm font-bold">Search</button>
+      </form>
       <section className="grid gap-2 overflow-hidden rounded-[1.65rem] border border-[var(--line)] bg-[var(--surface)] p-4 shadow-[0_24px_56px_rgba(15,23,42,0.08)]">
         <div className="flex flex-wrap gap-1.5 overflow-x-auto">
           {categoryTree.map((category) => (
@@ -858,7 +821,7 @@ export function SearchPageClient({
         </div>
 
         <div className="overflow-hidden rounded-[1.1rem] border border-[var(--line)] bg-[var(--surface)] shadow-[0_12px_28px_rgba(15,23,42,0.08)]">
-          <div className="grid lg:grid-cols-[1fr_1.6fr_1fr_0.95fr_0.95fr_1.2fr]">
+          <div className="grid lg:grid-cols-[1fr_1.6fr_1fr_0.95fr_1.2fr]">
             <div className="grid gap-1 border-b border-[var(--line)] px-5 py-3 lg:border-b-0 lg:border-r">
               <span className="text-[0.74rem] font-black text-[var(--foreground)]">
                 Location
@@ -914,40 +877,21 @@ export function SearchPageClient({
               />
             </label>
 
-            <label className="grid gap-1 border-b border-[var(--line)] px-5 py-3 lg:border-b-0 lg:border-r">
-              <span className="text-[0.74rem] font-black text-[var(--foreground)]">
-                Subcategory
-              </span>
-              <select
-                value={
-                  subcategoryNodes.some((item) => item.slug === draft.category)
-                    ? draft.category
-                    : ""
-                }
-                onChange={handleSubcategoryChange}
-                className="h-auto border-0 bg-transparent px-0 py-0 text-[1.02rem] text-[var(--foreground)] outline-none"
-              >
-                <option value="">{activeMainCategory?.name ?? "All"} overview</option>
-                {subcategoryNodes.map((category) => (
-                  <option key={category.slug} value={category.slug}>
-                    {category.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-
             <div className="grid gap-1 border-b border-[var(--line)] px-5 py-3 md:border-r lg:border-b-0">
               <span className="text-[0.74rem] font-black text-[var(--foreground)]">
                 Sort
               </span>
               <select
                 value={draft.sort}
-                onChange={(event) =>
-                  setDraft((current) => ({
-                    ...current,
+                aria-label="Sort"
+                onChange={(event) => {
+                  const nextState = {
+                    ...draft,
                     sort: event.target.value as SearchDraftState["sort"],
-                  }))
-                }
+                  };
+                  setDraft(nextState);
+                  navigate(nextState);
+                }}
                 className="h-auto border-0 bg-transparent px-0 py-0 text-[1.02rem] text-[var(--foreground)] outline-none"
               >
                 <option value="newest">Newest</option>
@@ -1005,8 +949,8 @@ export function SearchPageClient({
               {resultTitle}
             </h1>
             <p className="text-sm text-[var(--muted)]">
-              {visibleListings.length} matching listing
-              {visibleListings.length === 1 ? "" : "s"}
+              {isShowingRelatedListings ? 0 : visibleListings.length} matching listing
+              {!isShowingRelatedListings && visibleListings.length === 1 ? "" : "s"}
             </p>
           </div>
           {subcategoryNodes.length ? (
@@ -1058,8 +1002,17 @@ export function SearchPageClient({
         ) : null}
       </section>
 
-      <section className="grid gap-4">
-        {visibleListings.length ? (
+      <section className="grid gap-4" aria-busy={isNavigating || isRecoveringListings}>
+        {isNavigating ? (
+          <div role="status" className="text-sm font-semibold text-[var(--brand)]">
+            Updating listings…
+          </div>
+        ) : null}
+        {filterError ? (
+          <p role="alert" className="rounded-xl border border-[var(--line)] p-5">
+            {filterError}
+          </p>
+        ) : visibleListings.length ? (
           visibleListings.map((listing) => (
             <SearchResultCardModern
               key={listing.id}
@@ -1120,14 +1073,8 @@ export function SearchPageClient({
             <div className="grid flex-1 content-start gap-5 overflow-y-auto px-5 py-5">
               <label className="grid gap-1.5">
                 <span className="text-sm font-bold text-[var(--foreground)]">Keyword</span>
-                <input
-                  value={draft.q}
-                  onChange={(event) =>
-                    setDraft((current) => ({ ...current, q: event.target.value }))
-                  }
-                  placeholder="Keyword, city, etc."
-                  className={inputClassName}
-                />
+                <SearchKeyword value={draft.q} onChange={q=>setDraft(current=>({...current,q}))}
+                  onSelect={q=>setDraft(current=>({...current,q}))} placeholder="Keyword, city, etc." className={inputClassName} />
               </label>
 
               <div className="grid gap-1.5 rounded-[1.2rem] border border-[var(--line)] bg-[var(--surface-strong)] px-4 py-4">

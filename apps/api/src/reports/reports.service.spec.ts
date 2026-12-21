@@ -13,6 +13,9 @@ describe('ReportsService', () => {
   let prisma: {
     $transaction: jest.Mock;
     listing: {
+      groupBy: jest.Mock;
+      count: jest.Mock;
+      findMany: jest.Mock;
       findUnique: jest.Mock;
       update: jest.Mock;
     };
@@ -1062,6 +1065,9 @@ describe('ReportsService', () => {
   });
 
   it('returns a boost revenue report with payment and package signals', async () => {
+    prisma.walletLedger.aggregate.mockResolvedValueOnce({
+      _sum: { amount: -50 },
+    });
     await expect(
       service.getBoostRevenueReport({
         days: 30,
@@ -1082,6 +1088,7 @@ describe('ReportsService', () => {
         revenue: 150,
         pendingRevenue: 25,
         walletRevenue: 50,
+        ledgerDifference: 0,
         gatewayRevenue: 100,
         averageOrderValue: 50,
         paymentConversionRate: 60,
@@ -1174,9 +1181,12 @@ describe('ReportsService', () => {
     expect(prisma.boost.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
-          createdAt: expect.objectContaining({
-            gte: expect.any(Date),
-            lte: expect.any(Date),
+          transaction: expect.objectContaining({
+            type: 'BOOST_PURCHASE',
+            createdAt: expect.objectContaining({
+              gte: expect.any(Date),
+              lte: expect.any(Date),
+            }),
           }),
         }),
       }),

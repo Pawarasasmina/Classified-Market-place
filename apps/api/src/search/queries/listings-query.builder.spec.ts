@@ -106,16 +106,19 @@ describe('buildListingsSearchQuery', () => {
     );
   });
 
-  it('uses a custom status instead of the default active status', () => {
+  it('keeps public searches active and unexpired even with a custom status', () => {
     const { bool } = getFunctionScoreQuery({
       status: ListingStatus.PENDING,
     });
 
-    expect(bool.filter).toContainEqual({
+    expect(bool.filter).not.toContainEqual({
       term: { status: ListingStatus.PENDING },
     });
-    expect(bool.filter).not.toContainEqual({
+    expect(bool.filter).toContainEqual({
       term: { status: ListingStatus.ACTIVE },
+    });
+    expect(bool.filter).toContainEqual({
+      bool: { must_not: [{ range: { expiresAt: { lte: 'now' } } }] },
     });
   });
 
@@ -134,7 +137,12 @@ describe('buildListingsSearchQuery', () => {
       sortBy: SearchListingsSortBy.PRICE_LOW,
     });
 
-    expect(request.sort).toEqual([{ basePrice: 'asc' }]);
+    expect(request.sort).toEqual([
+      { basePrice: 'asc' },
+      { boostRankScore: 'desc' },
+      { createdAt: 'desc' },
+      { id: 'asc' },
+    ]);
   });
 
   it('falls back to relevance sorting when distance sort has no coordinates', () => {
@@ -146,6 +154,7 @@ describe('buildListingsSearchQuery', () => {
       { _score: { order: 'desc' } },
       { boostRankScore: 'desc' },
       { createdAt: 'desc' },
+      { id: 'asc' },
     ]);
   });
 });

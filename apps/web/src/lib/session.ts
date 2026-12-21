@@ -2,8 +2,8 @@ import "server-only";
 
 import { cookies } from "next/headers";
 
-const accessTokenCookieName = "marketplace_access_token";
-const refreshTokenCookieName = "marketplace_refresh_token";
+export const accessTokenCookieName = "marketplace_access_token";
+export const refreshTokenCookieName = "marketplace_refresh_token";
 const accessMaxAge = 60 * 15;
 const refreshMaxAge = 60 * 60 * 24 * 7;
 
@@ -11,35 +11,32 @@ export async function getAccessToken() {
   return (await cookies()).get(accessTokenCookieName)?.value ?? null;
 }
 
-export async function setAccessToken(value: string) {
-  (await cookies()).set(accessTokenCookieName, value, {
+export function cookieOptions(expiresAt?: string | Date, fallback = accessMaxAge) {
+  return {
     httpOnly: true,
-    sameSite: "lax",
+    sameSite: "lax" as const,
     secure: process.env.NODE_ENV === "production",
     path: "/",
-    maxAge: accessMaxAge,
-  });
+    maxAge: expiresAt
+      ? Math.max(1, Math.floor((new Date(expiresAt).getTime() - Date.now()) / 1000))
+      : fallback,
+  };
+}
+
+export async function setAccessToken(value: string) {
+  (await cookies()).set(accessTokenCookieName, value, cookieOptions());
 }
 
 export async function getRefreshToken() {
   return (await cookies()).get(refreshTokenCookieName)?.value ?? null;
 }
 
-export async function setRefreshToken(value: string, expiresAt?: string | Date) {
-  const computedMaxAge = expiresAt
-    ? Math.max(
-        60,
-        Math.floor((new Date(expiresAt).getTime() - Date.now()) / 1000)
-      )
-    : refreshMaxAge;
+export function refreshCookieOptions(expiresAt?: string | Date) {
+  return cookieOptions(expiresAt, refreshMaxAge);
+}
 
-  (await cookies()).set(refreshTokenCookieName, value, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    maxAge: computedMaxAge,
-  });
+export async function setRefreshToken(value: string, expiresAt?: string | Date) {
+  (await cookies()).set(refreshTokenCookieName, value, refreshCookieOptions(expiresAt));
 }
 
 export async function setSessionTokens(tokens: {

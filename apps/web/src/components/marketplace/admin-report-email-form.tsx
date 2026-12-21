@@ -69,6 +69,9 @@ export function AdminReportEmailForm({
         <form action={sendAdminReportEmailAction} className="grid gap-3 p-4">
           <input type="hidden" name="reportType" value={reportType} />
           <input type="hidden" name="returnTo" value={returnTo} />
+          {filters.currency ? (
+            <input type="hidden" name="currency" value={filters.currency} />
+          ) : null}
           {filters.days ? (
             <input type="hidden" name="days" value={filters.days} />
           ) : null}

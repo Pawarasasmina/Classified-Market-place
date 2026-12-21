@@ -16,6 +16,7 @@ import { BoostsService } from './boosts.service';
 describe('BoostsService', () => {
   let service: BoostsService;
   let prisma: {
+    $executeRaw: jest.Mock;
     listing: {
       findUnique: jest.Mock;
       update: jest.Mock;
@@ -86,6 +87,7 @@ describe('BoostsService', () => {
 
   beforeEach(() => {
     prisma = {
+      $executeRaw: jest.fn(),
       listing: {
         findUnique: jest.fn().mockResolvedValue(listing),
         update: jest.fn().mockResolvedValue({
@@ -265,6 +267,9 @@ describe('BoostsService', () => {
   });
 
   it('allows admins to boost an active listing', async () => {
+    prisma.boostPackage.findMany.mockResolvedValue([
+      { ...boostPackage, placement: BoostPlacement.TOP_LISTING },
+    ]);
     await service.createForListing(
       { id: 'admin-1', role: 'ADMIN' },
       'listing-1',
@@ -337,6 +342,9 @@ describe('BoostsService', () => {
   });
 
   it('rejects overlapping boosts for the same listing placement', async () => {
+    prisma.boostPackage.findMany.mockResolvedValue([
+      { ...boostPackage, placement: BoostPlacement.CATEGORY_PRIORITY },
+    ]);
     prisma.boost.findFirst.mockResolvedValue({ id: 'boost-existing' });
 
     await expect(

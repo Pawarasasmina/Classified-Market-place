@@ -9,6 +9,7 @@ import {
   NotificationType,
   OfferStatus,
 } from '@prisma/client';
+import type { MessagingEncryptionService } from './messaging-encryption.service';
 import { MessagingService } from './messaging.service';
 
 describe('MessagingService', () => {
@@ -37,6 +38,7 @@ describe('MessagingService', () => {
         update: jest.fn(),
       },
       messageReadReceipt: {
+        createMany: jest.fn(),
         upsert: jest.fn(),
       },
       messageHidden: {
@@ -57,8 +59,16 @@ describe('MessagingService', () => {
         create: jest.fn(),
         findMany: jest.fn(),
       },
-      $transaction: jest.fn(async (operations: unknown[]) => operations),
+      $transaction: jest.fn(
+        (
+          operations: unknown[] | ((client: unknown) => Promise<unknown>),
+        ): Promise<unknown> =>
+          Array.isArray(operations)
+            ? Promise.all(operations)
+            : operations(prisma),
+      ),
     };
+    type Decrypt = MessagingEncryptionService['decrypt'];
     const encryption = {
       encrypt: jest.fn(() => ({
         encryptedBody: 'encrypted',
@@ -66,7 +76,7 @@ describe('MessagingService', () => {
         encryptionIv: 'iv',
         encryptionAuthTag: 'tag',
       })),
-      decrypt: jest.fn(() => ({
+      decrypt: jest.fn<ReturnType<Decrypt>, Parameters<Decrypt>>(() => ({
         body: 'Decrypted body',
         payload: null,
       })),
@@ -229,14 +239,14 @@ describe('MessagingService', () => {
       },
       data: {
         unreadCount: 0,
-        lastReadAt: expect.any(Date),
-        archivedAt: null,
+        lastReadAt: expect.any(Date) as unknown,
       },
     });
     expect(result).toEqual({
       conversationId: 'conversation-1',
       userId: 'buyer-1',
-      readAt: expect.any(Date),
+      readAt: expect.any(Date) as unknown,
+      messageIds: ['message-1'],
     });
   });
 
@@ -361,7 +371,7 @@ describe('MessagingService', () => {
         messageType: MessageType.TEXT,
         notificationType: NotificationType.MESSAGE,
         senderName: 'Buyer',
-        preview: 'Decrypted body',
+        preview: 'New message',
         metadata: {
           listingTitle: 'Toyota Camry',
         },
@@ -438,7 +448,7 @@ describe('MessagingService', () => {
       body: 'Decrypted body',
       payload:
         typeof encryptedPayload === 'string' && encryptedPayload
-          ? JSON.parse(encryptedPayload)
+          ? (JSON.parse(encryptedPayload) as Record<string, unknown>)
           : null,
     }));
     prisma.conversationParticipant.findUnique.mockResolvedValue({
@@ -467,9 +477,9 @@ describe('MessagingService', () => {
     });
 
     expect(prisma.message.update).toHaveBeenCalledWith({
-      where: { id: 'message-1' },
+      where: { id: 'message-1', offerStatus: 'PENDING', deletedAt: null },
       data: { offerStatus: 'ACCEPTED' },
-      include: expect.any(Object),
+      include: expect.any(Object) as unknown,
     });
     expect(result.offerMessage.offerStatus).toBe('ACCEPTED');
     expect(result.systemMessage.type).toBe('SYSTEM');
@@ -542,12 +552,12 @@ describe('MessagingService', () => {
         },
       },
       data: {
-        archivedAt: expect.any(Date),
-        mutedAt: expect.any(Date),
+        archivedAt: expect.any(Date) as unknown,
+        mutedAt: expect.any(Date) as unknown,
       },
     });
-    expect(result.archivedAt).toEqual(expect.any(Date));
-    expect(result.mutedAt).toEqual(expect.any(Date));
+    expect(result.archivedAt).toEqual(expect.any(Date) as unknown);
+    expect(result.mutedAt).toEqual(expect.any(Date) as unknown);
   });
 
   it('reports a message only for conversation participants', async () => {
@@ -644,18 +654,18 @@ describe('MessagingService', () => {
     expect(prisma.message.update).toHaveBeenCalledWith({
       where: { id: 'message-1' },
       data: {
-        deletedAt: expect.any(Date),
+        deletedAt: expect.any(Date) as unknown,
         encryptedBody: null,
         encryptedPayload: null,
         encryptionIv: '',
         encryptionAuthTag: '',
         legacyBody: null,
       },
-      include: expect.any(Object),
+      include: expect.any(Object) as unknown,
     });
     expect(result.scope).toBe('everyone');
-    expect(result.message.deletedAt).toEqual(expect.any(Date));
-    expect(result.message.body).toBe('This message was deleted');
+    expect(result.message?.deletedAt).toBeInstanceOf(Date);
+    expect(result.message?.body).toBe('This message was deleted');
   });
 
   it('does not allow deleting a message for everyone after the time window expires', async () => {

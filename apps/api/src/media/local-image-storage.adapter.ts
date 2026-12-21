@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   ImageStorageAdapter,
@@ -41,7 +41,7 @@ export class LocalImageStorageAdapter implements ImageStorageAdapter {
     },
   ): Promise<StoredImage> {
     const extension = extensionForMimeType(input.mimeType);
-    const fileName = `${randomUUID()}.${extension}`;
+    const fileName = `${input.assetId ?? randomUUID()}.${extension}`;
     const uploadRoot =
       process.env[options.uploadDirEnvKey] ??
       join(
@@ -51,7 +51,9 @@ export class LocalImageStorageAdapter implements ImageStorageAdapter {
     const storageKey = `${options.directoryName}/${fileName}`;
 
     await mkdir(uploadRoot, { recursive: true });
-    await writeFile(join(uploadRoot, fileName), input.buffer);
+    const temp = join(uploadRoot, randomUUID() + '.part');
+    await writeFile(temp, input.buffer);
+    await rename(temp, join(uploadRoot, fileName));
 
     return {
       url: `${getPublicApiBaseUrl()}/uploads/${storageKey}`,

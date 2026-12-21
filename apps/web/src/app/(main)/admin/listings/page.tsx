@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { listingActions } from "@/lib/listing-moderation";
 import {
   moderateListingAction,
 } from "@/app/(main)/actions";
@@ -37,6 +38,11 @@ type AdminListingsPageProps = {
 const listingStatusFilters = [
   "Active",
   "Pending",
+  "Approved unpaid",
+  "Draft",
+  "Sold",
+  "Expired",
+  "Removed",
   "Paused",
   "Rejected",
   "Deleted",
@@ -211,12 +217,7 @@ export default async function AdminListingsPage(props: AdminListingsPageProps) {
           <tbody>
             {paginatedListings.map((listing) => {
               const currentStatus = listing.status.toUpperCase();
-              const actions = ([
-                "ACTIVE",
-                "PAUSED",
-                "REJECTED",
-                "DELETED",
-              ] as const).filter((status) => status !== currentStatus);
+              const actions = listingActions(listing.status);
 
               return (
                 <tr key={listing.id} data-row-id={listing.id}>
@@ -261,6 +262,11 @@ export default async function AdminListingsPage(props: AdminListingsPageProps) {
                   </td>
                   <td data-label="Payment">
                     <p className="font-semibold">{listing.listingPaymentMode}</p>
+                    {listing.status === "Approved unpaid" ? (
+                      <p className="mt-1 text-xs">Private until payment is confirmed.</p>
+                    ) : listing.status === "Pending" && listing.listingPaymentMode === "PAID" ? (
+                      <p className="mt-1 text-xs">Approval requests payment before publication.</p>
+                    ) : null}
                     <p className="mt-1 text-xs text-[var(--muted)]">
                       {listing.paidPriorityEnabled ? "Priority enabled" : "Standard priority"}
                     </p>

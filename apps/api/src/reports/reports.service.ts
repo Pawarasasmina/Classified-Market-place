@@ -3229,11 +3229,13 @@ export class ReportsService {
 
   async getBoostRevenueReport(query: QueryBoostRevenueReportDto) {
     const { from, to } = this.resolveMonitoringRange(query);
+    const currency = query.currency ?? 'AED';
     const take = query.take ?? 100;
     const now = new Date();
     const expiringSoon = new Date(now.getTime() + oneDayMs);
     const rangeWhere = { gte: from, lte: to };
     const [
+      ledger,
       transactionStatusRows,
       providerRevenueRows,
       boostStatusRows,
@@ -3242,10 +3244,25 @@ export class ReportsService {
       expiringBoosts,
       boosts,
     ] = await Promise.all([
+      this.prisma.walletLedger.aggregate({
+        where: {
+          type: 'BOOST_PURCHASE',
+          currency,
+          transaction: {
+            type: 'BOOST_PURCHASE',
+            currency,
+            provider: 'wallet',
+            status: 'SUCCEEDED',
+            createdAt: rangeWhere,
+          },
+        },
+        _sum: { amount: true },
+      }),
       this.prisma.transaction.groupBy({
         by: ['status'],
         where: {
           type: TransactionType.BOOST_PURCHASE,
+          currency,
           createdAt: rangeWhere,
         },
         _count: { _all: true },
@@ -3255,6 +3272,7 @@ export class ReportsService {
         by: ['provider'],
         where: {
           type: TransactionType.BOOST_PURCHASE,
+          currency,
           status: TransactionStatus.SUCCEEDED,
           createdAt: rangeWhere,
         },
@@ -3264,20 +3282,33 @@ export class ReportsService {
       this.prisma.boost.groupBy({
         by: ['status'],
         where: {
-          createdAt: rangeWhere,
+          transaction: {
+            type: 'BOOST_PURCHASE',
+            currency,
+            createdAt: rangeWhere,
+          },
         },
         _count: { _all: true },
       }),
       this.prisma.boost.groupBy({
         by: ['placement'],
         where: {
-          createdAt: rangeWhere,
+          transaction: {
+            type: 'BOOST_PURCHASE',
+            currency,
+            createdAt: rangeWhere,
+          },
         },
         _count: { _all: true },
       }),
       this.prisma.boost.count({
         where: {
           status: BoostStatus.ACTIVE,
+          transaction: {
+            currency,
+            status: 'SUCCEEDED',
+            type: 'BOOST_PURCHASE',
+          },
           startsAt: { lte: now },
           endsAt: { gt: now },
         },
@@ -3285,12 +3316,21 @@ export class ReportsService {
       this.prisma.boost.count({
         where: {
           status: BoostStatus.ACTIVE,
+          transaction: {
+            currency,
+            status: 'SUCCEEDED',
+            type: 'BOOST_PURCHASE',
+          },
           endsAt: { gt: now, lte: expiringSoon },
         },
       }),
       this.prisma.boost.findMany({
         where: {
-          createdAt: rangeWhere,
+          transaction: {
+            type: 'BOOST_PURCHASE',
+            currency,
+            createdAt: rangeWhere,
+          },
         },
         select: {
           id: true,
@@ -3353,7 +3393,6 @@ export class ReportsService {
           },
         },
         orderBy: [{ createdAt: 'desc' }],
-        take,
       }),
     ]);
     const transactionCounts = statusCounts(
@@ -3460,12 +3499,18 @@ export class ReportsService {
       };
 
       packageStats.purchases += 1;
-      packageStats.revenue += revenue;
+      packageStats.revenue = Number(
+        (packageStats.revenue + revenue).toFixed(2),
+      );
       packageStats.viewCount += boost._count.views;
-      placementStats.revenue += revenue;
+      placementStats.revenue = Number(
+        (placementStats.revenue + revenue).toFixed(2),
+      );
       placementStats.viewCount += boost._count.views;
       listingStats.boosts += 1;
-      listingStats.revenue += revenue;
+      listingStats.revenue = Number(
+        (listingStats.revenue + revenue).toFixed(2),
+      );
       listingStats.viewCount += boost._count.views;
 
       if (boost.status === BoostStatus.ACTIVE) {
@@ -3506,11 +3551,16 @@ export class ReportsService {
         placementsRepresented: placementMap.size,
       },
       commerce: {
+        currency,
         revenue,
         pendingRevenue: transactionSums.PENDING,
         refundedRevenue: transactionSums.REFUNDED,
         walletRevenue,
-        gatewayRevenue: Math.max(revenue - walletRevenue, 0),
+        ledgerDebits: -toNumber(ledger._sum.amount),
+        ledgerDifference: Number(
+          (walletRevenue + toNumber(ledger._sum.amount)).toFixed(2),
+        ),
+        gatewayRevenue: Number(Math.max(revenue - walletRevenue, 0).toFixed(2)),
         averageOrderValue: transactionCounts.SUCCEEDED
           ? Number((revenue / transactionCounts.SUCCEEDED).toFixed(2))
           : 0,
@@ -3544,7 +3594,7 @@ export class ReportsService {
             first.title.localeCompare(second.title),
         )
         .slice(0, take),
-      rows: boosts.map((boost) => ({
+      rows: boosts.slice(0, take).map((boost) => ({
         id: boost.id,
         placement: boost.placement,
         status: boost.status,
@@ -3795,7 +3845,10 @@ export class ReportsService {
       case AdminReportEmailType.CATEGORY_INCOME:
         return this.getCategoryIncomeReport(this.buildTableEmailQuery(filters));
       case AdminReportEmailType.BOOST_REVENUE:
-        return this.getBoostRevenueReport(this.buildTableEmailQuery(filters));
+        return this.getBoostRevenueReport({
+          ...this.buildTableEmailQuery(filters),
+          currency: filters?.currency,
+        });
       case AdminReportEmailType.WALLET_PAYMENTS:
         return this.getWalletPaymentsReport(this.buildTableEmailQuery(filters));
       case AdminReportEmailType.SELLERS:

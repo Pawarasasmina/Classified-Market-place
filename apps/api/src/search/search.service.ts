@@ -3,10 +3,7 @@ import {
   Logger,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import type {
-  QueryDslQueryContainer,
-  SearchRequest,
-} from '@elastic/elasticsearch/lib/api/types';
+import type { estypes } from '@elastic/elasticsearch';
 import {
   LISTINGS_CURRENT_ALIAS,
   USERS_CURRENT_ALIAS,
@@ -21,7 +18,12 @@ import {
   ElasticsearchHealthStatus,
   ElasticsearchService,
 } from './elasticsearch.service';
-import { buildListingsSearchQuery } from './queries/listings-query.builder';
+import {
+  buildListingsSearchQuery,
+  publicSearchFilters,
+} from './queries/listings-query.builder';
+import { publicListingWhere } from '../listings/listing-visibility';
+import { PrismaService } from '../prisma/prisma.service';
 import { buildUsersSearchQuery } from './queries/users-query.builder';
 
 export type SearchModuleStatus = {
@@ -127,6 +129,7 @@ export type AutocompleteSuggestion = {
 export type AutocompleteResponse = {
   data: AutocompleteSuggestion[];
   meta: {
+    source?: 'elasticsearch' | 'postgresql';
     query: string;
     type: AutocompleteType;
     limit: number;
@@ -137,7 +140,38 @@ export type AutocompleteResponse = {
 export class SearchService {
   private readonly logger = new Logger(SearchService.name);
 
-  constructor(private readonly elasticsearchService: ElasticsearchService) {}
+  constructor(
+    private readonly elasticsearchService: ElasticsearchService,
+    private readonly prisma: PrismaService,
+  ) {}
+
+  // An index delete can fail or lag a moderation change.
+  private async visibleHits<T extends { id?: string }>(hits: T[]) {
+    if (!hits.length) return hits;
+    const visible = await this.prisma.listing.findMany({
+      where: {
+        ...publicListingWhere(),
+        id: { in: hits.flatMap((hit) => (hit.id ? [hit.id] : [])) },
+      },
+      select: { id: true },
+    });
+    const ids = new Set(visible.map(({ id }) => id));
+    return hits.filter((hit) => hit.id && ids.has(hit.id));
+  }
+
+  private async visibleUsers<T extends { id?: string }>(hits: T[]) {
+    if (!hits.length) return hits;
+    const users = await this.prisma.user.findMany({
+      where: {
+        id: { in: hits.flatMap((hit) => (hit.id ? [hit.id] : [])) },
+        role: 'USER',
+        deactivatedAt: null,
+      },
+      select: { id: true },
+    });
+    const ids = new Set(users.map((user) => user.id));
+    return hits.filter((hit) => hit.id && ids.has(hit.id));
+  }
 
   getStatus(): SearchModuleStatus {
     return {
@@ -210,6 +244,7 @@ export class SearchService {
       return {
         data,
         meta: {
+          source: 'elasticsearch',
           query,
           type,
           limit,
@@ -220,10 +255,68 @@ export class SearchService {
         `Autocomplete failed: ${this.getSafeErrorMessage(error)}`,
       );
 
-      throw new ServiceUnavailableException(
-        'Autocomplete is currently unavailable',
-      );
+      return this.postgresSuggestions(dto, query, type, limit);
     }
+  }
+
+  private async postgresSuggestions(
+    dto: AutocompleteQueryDto,
+    query: string,
+    type: AutocompleteType,
+    limit: number,
+  ): Promise<AutocompleteResponse> {
+    const contains = { contains: query, mode: 'insensitive' as const };
+    const [listings, users] = await Promise.all([
+      type === AutocompleteType.USERS
+        ? []
+        : this.prisma.listing.findMany({
+            where: {
+              ...publicListingWhere(),
+              categoryId: dto.categoryId,
+              ...(dto.city
+                ? { attributes: { path: ['city'], equals: dto.city } }
+                : {}),
+              OR: [
+                { title: contains },
+                { category: { name: contains } },
+                { seller: { displayName: contains } },
+              ],
+            },
+            orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+            take: limit,
+            select: {
+              id: true,
+              title: true,
+              category: { select: { name: true } },
+            },
+          }),
+      type === AutocompleteType.LISTINGS || dto.city
+        ? []
+        : this.prisma.user.findMany({
+            where: { role: 'USER', deactivatedAt: null, displayName: contains },
+            select: { id: true, displayName: true },
+            orderBy: [{ displayName: 'asc' }, { id: 'asc' }],
+            take: limit,
+          }),
+    ]);
+    return {
+      meta: { query, type, limit, source: 'postgresql' },
+      data: [
+        ...listings.map((row) => ({
+          type: 'listing' as const,
+          id: row.id,
+          label: row.title,
+          subtitle: row.category.name,
+          metadata: {},
+        })),
+        ...users.map((row) => ({
+          type: 'user' as const,
+          id: row.id,
+          label: row.displayName,
+          metadata: {},
+        })),
+      ].slice(0, limit),
+    };
   }
 
   async searchListings(dto: SearchListingsDto): Promise<ListingSearchResponse> {
@@ -234,9 +327,15 @@ export class SearchService {
       const query = buildListingsSearchQuery(dto);
       const response =
         await this.elasticsearchService.search<ListingSearchDocument>(query);
-      const total = this.getTotalHits(response.hits.total);
-      const data = response.hits.hits.map((hit) =>
-        this.normalizeListingHit(hit._source, hit._id, hit._score),
+      const data = await this.visibleHits(
+        response.hits.hits.map((hit) =>
+          this.normalizeListingHit(hit._source, hit._id, hit._score),
+        ),
+      );
+      const total = Math.max(
+        0,
+        this.getTotalHits(response.hits.total) -
+          (response.hits.hits.length - data.length),
       );
 
       return {
@@ -267,9 +366,16 @@ export class SearchService {
       const query = buildUsersSearchQuery(dto);
       const response =
         await this.elasticsearchService.search<UserSearchDocument>(query);
-      const total = this.getTotalHits(response.hits.total);
-      const data = response.hits.hits.map((hit) =>
-        this.normalizeUserHit(hit._source, hit._id, hit._score),
+      const data = await this.visibleUsers(
+        response.hits.hits.map((hit) =>
+          this.normalizeUserHit(hit._source, hit._id, hit._score),
+        ),
+      );
+      const total = Math.max(
+        0,
+        this.getTotalHits(response.hits.total) -
+          response.hits.hits.length +
+          data.length,
       );
 
       return {
@@ -316,10 +422,13 @@ export class SearchService {
     const response =
       await this.elasticsearchService.search<ListingSearchDocument>(
         this.buildListingsAutocompleteQuery(dto, query, limit),
+        800,
       );
 
-    return response.hits.hits.map((hit) =>
-      this.normalizeListingSuggestion(hit._source, hit._id, hit._score),
+    return this.visibleHits(
+      response.hits.hits.map((hit) =>
+        this.normalizeListingSuggestion(hit._source, hit._id, hit._score),
+      ),
     );
   }
 
@@ -330,10 +439,13 @@ export class SearchService {
   ): Promise<AutocompleteSuggestion[]> {
     const response = await this.elasticsearchService.search<UserSearchDocument>(
       this.buildUsersAutocompleteQuery(dto, query, limit),
+      800,
     );
 
-    return response.hits.hits.map((hit) =>
-      this.normalizeUserSuggestion(hit._source, hit._id, hit._score),
+    return this.visibleUsers(
+      response.hits.hits.map((hit) =>
+        this.normalizeUserSuggestion(hit._source, hit._id, hit._score),
+      ),
     );
   }
 
@@ -341,11 +453,12 @@ export class SearchService {
     dto: AutocompleteQueryDto,
     query: string,
     limit: number,
-  ): SearchRequest {
+  ): estypes.SearchRequest {
     const filters = this.buildAutocompleteFilters({
       categoryId: dto.categoryId,
       city: dto.city,
     });
+    filters.push(...publicSearchFilters());
 
     return {
       index: LISTINGS_CURRENT_ALIAS,
@@ -381,7 +494,7 @@ export class SearchService {
     dto: AutocompleteQueryDto,
     query: string,
     limit: number,
-  ): SearchRequest {
+  ): estypes.SearchRequest {
     const filters = this.buildAutocompleteFilters({
       city: dto.city,
     });
@@ -421,7 +534,7 @@ export class SearchService {
 
   private buildAutocompleteFilters(
     values: Record<string, string | undefined>,
-  ): QueryDslQueryContainer[] {
+  ): estypes.QueryDslQueryContainer[] {
     return Object.entries(values).flatMap(([field, value]) =>
       value ? [{ term: { [field]: value } }] : [],
     );
@@ -489,10 +602,6 @@ export class SearchService {
       username: user.username,
       role: user.role,
       accountType: user.accountType,
-      kycStatus: user.kycStatus,
-      kycLevel: user.kycLevel,
-      phoneVerified: user.phoneVerified,
-      emailVerified: user.emailVerified,
       businessVerified: user.businessVerified,
       reputationScore: user.reputationScore,
       averageRating: user.averageRating,
@@ -505,7 +614,6 @@ export class SearchService {
       businessName: user.businessName,
       businessCategory: user.businessCategory,
       createdAt: user.createdAt,
-      lastActiveAt: user.lastActiveAt,
       ...(typeof score === 'number' ? { _score: score } : {}),
     };
   }

@@ -1,3 +1,4 @@
+import { SearchKeyword } from "@/components/marketplace/search-keyword";
 import Link from "next/link";
 import { ListingImage } from "@/components/marketplace/listing-image";
 import { redirect } from "next/navigation";
@@ -214,7 +215,12 @@ export default async function HomePage(props: HomePageProps) {
 
   const [categories, listings, advertisementBanners, favoriteListings] = await Promise.all([
     fetchCategories(),
-    fetchListings({ take: 100, includeAnalytics: false }),
+    fetchListings({
+      sort: "recommended",
+      take: 100,
+      includeAnalytics: false,
+      includeSellerRatings: false,
+    }),
     fetchHomeAdvertisementBanners(),
     session ? fetchMySavedListings(session.accessToken).catch(() => []) : [],
   ]);
@@ -241,11 +247,7 @@ export default async function HomePage(props: HomePageProps) {
             {customerPreview ? (
               <input type="hidden" name="view" value="customer" />
             ) : null}
-            <input
-              name="q"
-              placeholder="Try searching for villa, iPhone, sofa, car or job"
-              aria-label="Search listings"
-            />
+            <SearchKeyword placeholder="Try searching for villa, iPhone, sofa, car or job" />
             <select name="category" aria-label="Choose category">
               <option value="">All categories</option>
               {mainCategories.map((category) => (

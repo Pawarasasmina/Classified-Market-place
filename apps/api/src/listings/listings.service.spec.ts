@@ -17,6 +17,12 @@ import {
 import { MAX_LISTING_IMAGES } from '../media/media.constants';
 import { ListingsService } from './listings.service';
 
+function hasPriorityBranch(filters: unknown) {
+  return Array.isArray(filters) && filters.some((filter) =>
+    /"(paidPriorityEnabled|adminPriorityPinned|categoryId)"/.test(JSON.stringify(filter)),
+  );
+}
+
 describe('ListingsService normal-user posting', () => {
   let service: ListingsService;
   let prisma: {
@@ -32,6 +38,7 @@ describe('ListingsService normal-user posting', () => {
       findMany: jest.Mock;
       findUnique: jest.Mock;
       update: jest.Mock;
+      updateMany: jest.Mock;
       updateManyAndReturn: jest.Mock;
     };
     marketplaceSetting: {
@@ -42,6 +49,7 @@ describe('ListingsService normal-user posting', () => {
       groupBy: jest.Mock;
     };
     transaction: {
+      updateMany: jest.Mock;
       create: jest.Mock;
       findFirst: jest.Mock;
       update: jest.Mock;
@@ -120,6 +128,7 @@ describe('ListingsService normal-user posting', () => {
           ...listing,
           ...data,
         })),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         updateManyAndReturn: jest.fn().mockResolvedValue([]),
       },
       marketplaceSetting: {
@@ -130,6 +139,7 @@ describe('ListingsService normal-user posting', () => {
         groupBy: jest.fn().mockResolvedValue([]),
       },
       transaction: {
+        updateMany: jest.fn(),
         create: jest.fn().mockImplementation(({ data }) => ({
           id: 'transaction-1',
           ...data,
@@ -224,7 +234,7 @@ describe('ListingsService normal-user posting', () => {
     await listings.findAll({});
     expect(prisma.listing.updateManyAndReturn).toHaveBeenCalledTimes(1);
     expect(prisma.listing.updateManyAndReturn).toHaveBeenCalledWith({
-      where: { status: ListingStatus.ACTIVE, expiresAt: { lt: expect.any(Date) } },
+      where: { status: ListingStatus.ACTIVE, expiresAt: { lte: expect.any(Date) } },
       data: { status: ListingStatus.EXPIRED },
       select: { id: true },
     });
@@ -262,7 +272,7 @@ describe('ListingsService normal-user posting', () => {
     );
   });
 
-  it('falls back to a paid listing transaction when free quota is exhausted', async () => {
+  it('records paid mode without a debit or fee request before approval', async () => {
     prisma.listing.count.mockResolvedValue(3);
 
     await service.create(
@@ -284,19 +294,9 @@ describe('ListingsService normal-user posting', () => {
         }),
       }),
     );
-    expect(prisma.transaction.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          listingId: 'listing-1',
-          type: TransactionType.LISTING_FEE,
-          status: TransactionStatus.SUCCEEDED,
-          amount: expect.any(Prisma.Decimal),
-          currency: 'AED',
-          provider: 'wallet',
-        }),
-      }),
-    );
-    expect(prisma.walletLedger.create).toHaveBeenCalled();
+    expect(prisma.transaction.create).not.toHaveBeenCalled();
+    expect(prisma.walletLedger.create).not.toHaveBeenCalled();
+    expect(prisma.walletAccount.update).not.toHaveBeenCalled();
   });
 
   it('returns the persisted free listing quota balance for the seller', async () => {
@@ -322,7 +322,8 @@ describe('ListingsService normal-user posting', () => {
       where: {
         sellerId: 'user-1',
         listingPaymentMode: ListingPaymentMode.FREE,
-        status: { in: [ListingStatus.PENDING, ListingStatus.ACTIVE] },
+        createdAt: { gte: expect.any(Date) },
+        status: { notIn: [ListingStatus.DRAFT, ListingStatus.DELETED, ListingStatus.REMOVED] },
       },
     });
   });
@@ -440,6 +441,58 @@ describe('ListingsService normal-user posting', () => {
       'listing-1',
       ['asset-owned'],
     );
+  });
+
+  it('resaves a draft in drag order without uploading its photos again', async () => {
+    prisma.listing.findUnique.mockResolvedValue({
+      id: 'listing-1',
+      sellerId: 'user-1',
+      status: ListingStatus.DRAFT,
+      images: [],
+    });
+    mediaService.getOwnedListingImageAsset.mockImplementation(
+      (_user: string, id: string) => ({ id, url: '/uploads/' + id }),
+    );
+    for (const order of [['first', 'second'], ['second', 'first']]) {
+      await service.saveDraft(
+        { id: 'user-1', role: 'USER' },
+        {
+          clientDraftKey: 'photo-draft',
+          categorySlug: 'electronics',
+          images: order.map((assetId) => ({ assetId })),
+        },
+      );
+      expect(prisma.listing.update.mock.calls.at(-1)?.[0]).toMatchObject({
+        data: {
+          images: {
+            deleteMany: {},
+            create: order.map((id, index) => ({
+              sortOrder: index,
+              isPrimary: index === 0,
+              mediaAsset: { connect: { id } },
+            })),
+          },
+        },
+      });
+    }
+    expect(mediaService.createListingImageAssetFromDataUrl).not.toHaveBeenCalled();
+  });
+
+  it('rejects duplicate photo assets before creating a listing', async () => {
+    await expect(
+      service.create(
+        { id: 'user-1', role: 'USER' },
+        {
+          categorySlug: 'electronics',
+          title: 'Clean phone',
+          description: 'Barely used phone with box',
+          price: 350,
+          location: 'Dubai Marina',
+          images: [{ assetId: 'same' }, { assetId: 'same' }],
+        },
+      ),
+    ).rejects.toThrow('Each uploaded photo can only appear once');
+    expect(prisma.listing.create).not.toHaveBeenCalled();
   });
 
   it('rejects attaching media assets not uploaded by the current user', async () => {
@@ -653,33 +706,7 @@ describe('ListingsService normal-user posting', () => {
       transactions: [],
     };
 
-    prisma.listing.findMany.mockImplementation(
-      ({
-        where,
-        orderBy,
-      }: {
-        where: {
-          boosts?: { some?: { placement?: BoostPlacement } };
-          transactions?: unknown;
-          AND?: unknown;
-        };
-        orderBy?: unknown;
-      }) => {
-        if (where.boosts?.some?.placement === BoostPlacement.TOP_LISTING) {
-          return Promise.resolve([boostedListing]);
-        }
-
-        if (where.boosts || where.transactions || where.AND) {
-          return Promise.resolve([]);
-        }
-
-        if (Array.isArray(orderBy)) {
-          return Promise.resolve([]);
-        }
-
-        return Promise.resolve([cheaperListing]);
-      },
-    );
+    prisma.listing.findMany.mockResolvedValue([boostedListing, cheaperListing]);
 
     await expect(
       service.findAll({ take: 2, sort: 'price_asc' }),
@@ -705,33 +732,10 @@ describe('ListingsService normal-user posting', () => {
       transactions: [],
     };
 
-    prisma.listing.findMany.mockImplementation(
-      ({
-        where,
-        orderBy,
-      }: {
-        where: {
-          boosts?: { some?: { placement?: BoostPlacement } };
-          transactions?: unknown;
-          AND?: unknown;
-        };
-        orderBy?: unknown;
-      }) => {
-        if (where.boosts?.some?.placement === BoostPlacement.TOP_LISTING) {
-          return Promise.resolve([olderBoostedListing]);
-        }
-
-        if (where.boosts || where.transactions || where.AND) {
-          return Promise.resolve([]);
-        }
-
-        if (Array.isArray(orderBy)) {
-          return Promise.resolve([]);
-        }
-
-        return Promise.resolve([newerListing]);
-      },
-    );
+    prisma.listing.findMany.mockResolvedValue([
+      olderBoostedListing,
+      newerListing,
+    ]);
 
     await expect(
       service.findAll({ take: 2, sort: 'newest' }),
@@ -765,32 +769,10 @@ describe('ListingsService normal-user posting', () => {
       },
     };
 
-    prisma.listing.findMany.mockImplementation(
-      ({
-        where,
-        orderBy,
-      }: {
-        where: {
-          boosts?: { some?: { placement?: BoostPlacement } };
-          AND?: unknown;
-        };
-        orderBy?: unknown;
-      }) => {
-        if (where.boosts?.some?.placement === BoostPlacement.TOP_LISTING) {
-          return Promise.resolve([filteredBoostedListing]);
-        }
-
-        if (where.boosts || where.AND) {
-          return Promise.resolve([]);
-        }
-
-        if (Array.isArray(orderBy)) {
-          return Promise.resolve([filteredVipListing]);
-        }
-
-        return Promise.resolve([]);
-      },
-    );
+    prisma.listing.findMany.mockResolvedValue([
+      filteredVipListing,
+      filteredBoostedListing,
+    ]);
 
     await expect(
       service.findAll({
@@ -822,17 +804,19 @@ describe('ListingsService normal-user posting', () => {
       ],
     };
 
-    expect(prisma.listing.findMany).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        where: expect.objectContaining(sharedFilteredWhere),
-      }),
+    expect(prisma.listing.findMany).toHaveBeenCalledTimes(1);
+    const [request] = prisma.listing.findMany.mock.calls[0] as [unknown];
+    expect(request).toMatchObject({
+      where: sharedFilteredWhere,
+      include: { boosts: { where: { status: BoostStatus.ACTIVE } } },
+    });
+    expect(request).toHaveProperty(
+      'include.boosts.where.startsAt.lte',
+      expect.any(Date),
     );
-    expect(prisma.listing.findMany).toHaveBeenNthCalledWith(
-      11,
-      expect.objectContaining({
-        where: expect.objectContaining(sharedFilteredWhere),
-      }),
+    expect(request).toHaveProperty(
+      'include.boosts.where.endsAt.gt',
+      expect.any(Date),
     );
   });
 
@@ -866,32 +850,10 @@ describe('ListingsService normal-user posting', () => {
         },
       };
 
-      prisma.listing.findMany.mockImplementation(
-        ({
-          where,
-          orderBy,
-        }: {
-          where: {
-            boosts?: { some?: { placement?: BoostPlacement } };
-            AND?: unknown;
-          };
-          orderBy?: unknown;
-        }) => {
-          if (where.boosts?.some?.placement === BoostPlacement.TOP_LISTING) {
-            return Promise.resolve([filteredBoostedListing]);
-          }
-
-          if (where.boosts || where.AND) {
-            return Promise.resolve([]);
-          }
-
-          if (Array.isArray(orderBy)) {
-            return Promise.resolve([filteredVipListing]);
-          }
-
-          return Promise.resolve([]);
-        },
-      );
+      prisma.listing.findMany.mockResolvedValue([
+        filteredBoostedListing,
+        filteredVipListing,
+      ]);
 
       const results = await service.findAll({
         search: 'phone',
@@ -903,7 +865,9 @@ describe('ListingsService normal-user posting', () => {
         take: 2,
       });
 
+      expect(results).toHaveLength(2);
       expect(results[0]).toMatchObject({ id: expectedFirstId });
+      expect(results[0]).not.toHaveProperty('transactions');
     },
   );
 
@@ -934,32 +898,7 @@ describe('ListingsService normal-user posting', () => {
         },
       };
 
-      prisma.listing.findMany.mockImplementation(
-        ({
-          where,
-          orderBy,
-        }: {
-          where: {
-            boosts?: { some?: { placement?: BoostPlacement } };
-            AND?: unknown;
-          };
-          orderBy?: unknown;
-        }) => {
-          if (where.boosts?.some?.placement === BoostPlacement.TOP_LISTING) {
-            return Promise.resolve([boostedListing]);
-          }
-
-          if (where.boosts || where.AND) {
-            return Promise.resolve([]);
-          }
-
-          if (Array.isArray(orderBy)) {
-            return Promise.resolve([vipListing]);
-          }
-
-          return Promise.resolve([]);
-        },
-      );
+      prisma.listing.findMany.mockResolvedValue([vipListing, boostedListing]);
 
       await expect(
         service.findAll({
@@ -975,6 +914,149 @@ describe('ListingsService normal-user posting', () => {
       ]);
     },
   );
+
+  it('filters radius and attributes before ranking a one-item page', async () => {
+    const local = {
+      latitude: 6.93,
+      longitude: 79.85,
+      createdAt: new Date('2026-05-24T00:00:00Z'),
+      attributes: { brand: 'Dell' },
+      boosts: [{ placement: BoostPlacement.TOP_LISTING }],
+      transactions: [],
+    };
+    const candidates = [
+      { ...local, id: 'far', latitude: 7.3 },
+      { ...local, id: 'wrong-brand', attributes: { brand: 'Lenovo' } },
+      { ...local, id: 'ordinary', boosts: [] },
+      { ...local, id: 'promoted' },
+    ];
+    prisma.listing.findMany.mockImplementation(({ take }: { take: number }) =>
+      Promise.resolve(candidates.slice(0, take)),
+    );
+
+    await expect(
+      service.findAll({
+        centerLatitude: local.latitude,
+        centerLongitude: local.longitude,
+        radiusKilometers: 5,
+        attributeFilters: JSON.stringify({ brand: 'Dell' }),
+        sort: 'recommended',
+        take: 1,
+      }),
+    ).resolves.toMatchObject([{ id: 'promoted' }]);
+  });
+
+  it.each(['recommended', 'newest', 'price_asc', 'price_desc'] as const)(
+    'resolves %s ties across batches after filtering and ignores expired pins',
+    async (sort) => {
+      const base = {
+        price: 100,
+        createdAt: new Date('2026-01-01'),
+        attributes: { brand: 'Dell' },
+        boosts: [],
+        transactions: [],
+      };
+      const batchSize = sort === 'recommended' ? 150 : 32;
+      prisma.listing.findMany
+        .mockResolvedValueOnce(
+          Array.from({ length: batchSize }, (_, index) => ({
+            ...base,
+            id: String(index).padStart(3, '0'),
+          })),
+        )
+        .mockResolvedValueOnce([
+          {
+            ...base,
+            id: 'a',
+            adminPriorityPinned: true,
+            attributes: { brand: 'HP' },
+          },
+          {
+            ...base,
+            id: 'b',
+            adminPriorityPinned: true,
+            adminPriorityExpiresAt: new Date(0),
+          },
+          { ...base, id: 'c', adminPriorityPinned: true },
+        ]);
+
+      const results = await service.findAll({
+        sort,
+        attributeFilters: JSON.stringify(base.attributes),
+        take: 3,
+      });
+      expect(results.map((item) => item.id)).toEqual(['c', '000', '001']);
+      expect(prisma.listing.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          cursor: { id: String(batchSize - 1).padStart(3, '0') },
+          skip: 1,
+        }),
+      );
+    },
+  );
+
+  it.each([1, 5, 250, 500])(
+    'includes the exact %i km boundary but excludes missing and outside pins',
+    async (radiusKilometers) => {
+      const pin = {
+        latitude: 0,
+        longitude: (radiusKilometers * 180) / (Math.PI * 6371),
+        boosts: [],
+        transactions: [],
+        createdAt: new Date(),
+      };
+      prisma.listing.findMany.mockResolvedValue([
+        {
+          ...pin,
+          id: 'outside',
+          longitude: pin.longitude + 0.000001,
+          adminPriorityPinned: true,
+        },
+        { ...pin, id: 'missing', latitude: null },
+        { ...pin, id: 'boundary' },
+        { ...pin, id: 'center', longitude: 0 },
+      ]);
+      const results = await service.findAll({
+        centerLatitude: 0,
+        centerLongitude: 0,
+        radiusKilometers,
+      });
+      expect(results.map((item) => item.id)).toEqual(['boundary', 'center']);
+    },
+  );
+
+  it('keeps VIP priority without loading seller rating summaries for cards', async () => {
+    const listing = {
+      id: 'ordinary',
+      sellerId: 'seller',
+      createdAt: new Date(),
+      boosts: [],
+      transactions: [],
+    };
+    prisma.listing.findMany.mockResolvedValue([
+      listing,
+      {
+        ...listing,
+        id: 'vip',
+        sellerId: 'priority-seller',
+        seller: { sellerPriorityTier: 'VIP' },
+      },
+    ]);
+    const results = await service.findAll({
+      sort: 'recommended',
+      includeSellerRatings: false,
+      includeAnalytics: false,
+    });
+    expect(results.map((item) => item.id)).toEqual(['vip', 'ordinary']);
+    expect(prisma.sellerRating.groupBy).not.toHaveBeenCalled();
+    expect(prisma.listing.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a radius without both coordinates', async () => {
+    await expect(
+      service.findAll({ radiusKilometers: 5, centerLatitude: 0 }),
+    ).rejects.toThrow('A radius requires both center coordinates');
+  });
 
   it('requires a valid active boost date range before a listing can affect ranking', async () => {
     const normalListing = {
@@ -1187,7 +1269,7 @@ describe('ListingsService normal-user posting', () => {
           return Promise.resolve([]);
         }
 
-        if (!where.boosts && !where.AND) {
+        if (!where.boosts && !hasPriorityBranch(where.AND)) {
           return Promise.resolve([unpaidListing]);
         }
 
@@ -1274,7 +1356,7 @@ describe('ListingsService normal-user posting', () => {
         where: { boosts?: unknown; transactions?: unknown; AND?: unknown };
         orderBy?: unknown;
       }) => {
-        if (where.boosts || where.transactions || where.AND) {
+        if (where.boosts || where.transactions || hasPriorityBranch(where.AND)) {
           return Promise.resolve([]);
         }
 
@@ -1350,7 +1432,7 @@ describe('ListingsService normal-user posting', () => {
         where: { boosts?: unknown; transactions?: unknown; AND?: unknown };
         orderBy?: unknown;
       }) => {
-        if (where.boosts || where.transactions || where.AND) {
+        if (where.boosts || where.transactions || hasPriorityBranch(where.AND)) {
           return Promise.resolve([]);
         }
 
@@ -1412,7 +1494,7 @@ describe('ListingsService normal-user posting', () => {
           return Promise.resolve([]);
         }
 
-        if (where.AND) {
+        if (hasPriorityBranch(where.AND)) {
           return Promise.resolve([]);
         }
 
@@ -1484,7 +1566,7 @@ describe('ListingsService normal-user posting', () => {
           return Promise.resolve([paidListing]);
         }
 
-        if (where.AND) {
+        if (hasPriorityBranch(where.AND)) {
           return Promise.resolve([]);
         }
 
@@ -1544,7 +1626,7 @@ describe('ListingsService normal-user posting', () => {
           return Promise.resolve([]);
         }
 
-        if (where.AND) {
+        if (hasPriorityBranch(where.AND)) {
           return Promise.resolve([manuallyPrioritizedListing]);
         }
 
@@ -1653,7 +1735,7 @@ describe('ListingsService normal-user posting', () => {
           return Promise.resolve([]);
         }
 
-        if (where.AND) {
+        if (hasPriorityBranch(where.AND)) {
           return Promise.resolve([promotedListing]);
         }
 
@@ -1728,7 +1810,7 @@ describe('ListingsService normal-user posting', () => {
           return Promise.resolve([]);
         }
 
-        if (where.AND) {
+        if (hasPriorityBranch(where.AND)) {
           return Promise.resolve([propertyListing]);
         }
 
@@ -1943,6 +2025,143 @@ describe('ListingsService normal-user posting', () => {
       listingTitle: 'Clean phone',
       status: ListingStatus.ACTIVE,
     });
+  });
+
+  it('publishes a free approval once without requesting payment', async () => {
+    const active = { ...listing, status: ListingStatus.ACTIVE };
+    prisma.listing.findUnique
+      .mockResolvedValueOnce(listing)
+      .mockResolvedValue(active);
+    for (let i = 0; i < 2; i++) {
+      await service.moderate({ id: 'admin' }, listing.id, {
+        status: ListingStatus.ACTIVE,
+      });
+    }
+    expect(prisma.listing.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.listing.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ status: ListingStatus.PENDING }),
+        data: expect.objectContaining({
+          status: ListingStatus.ACTIVE,
+          publishedAt: expect.any(Date),
+          expiresAt: expect.any(Date),
+        }),
+      }),
+    );
+    expect(prisma.transaction.create).not.toHaveBeenCalled();
+    expect(notifications.notifyListingStatusChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not repeat side effects when another reviewer publishes first', async () => {
+    prisma.listing.findUnique.mockResolvedValueOnce(listing).mockResolvedValue({
+      ...listing,
+      status: ListingStatus.ACTIVE,
+    });
+    prisma.listing.updateMany.mockResolvedValueOnce({ count: 0 });
+    await service.moderate({ id: 'admin' }, listing.id, {
+      status: ListingStatus.ACTIVE,
+    });
+    expect(notifications.notifyListingStatusChanged).not.toHaveBeenCalled();
+    expect(prisma.transaction.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ListingStatus.DRAFT,
+    ListingStatus.SOLD,
+    ListingStatus.EXPIRED,
+    ListingStatus.REMOVED,
+  ])('prevents direct publication from %s', async (status) => {
+    prisma.listing.findUnique.mockResolvedValue({ ...listing, status });
+    await expect(
+      service.moderate({ id: 'admin' }, listing.id, {
+        status: ListingStatus.ACTIVE,
+      }),
+    ).rejects.toThrow(BadRequestException);
+    expect(prisma.listing.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('creates one private fee request on repeated paid approval', async () => {
+    const paid = { ...listing, listingPaymentMode: ListingPaymentMode.PAID };
+    const unpaid = { ...paid, status: ListingStatus.APPROVED_UNPAID };
+    prisma.listing.findUnique
+      .mockResolvedValueOnce(paid)
+      .mockResolvedValue(unpaid);
+    for (let i = 0; i < 2; i++) {
+      await expect(
+        service.moderate({ id: 'admin' }, listing.id, {
+          status: ListingStatus.ACTIVE,
+        }),
+      ).resolves.toMatchObject({ status: ListingStatus.APPROVED_UNPAID });
+    }
+    expect(prisma.listing.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: ListingStatus.APPROVED_UNPAID,
+          publishedAt: null,
+          expiresAt: null,
+        }),
+      }),
+    );
+    expect(prisma.transaction.create).toHaveBeenCalledTimes(1);
+    expect(prisma.transaction.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          type: TransactionType.LISTING_FEE,
+          status: TransactionStatus.PENDING,
+          currency: 'AED',
+          amount: new Prisma.Decimal(25),
+        }),
+      }),
+    );
+    expect(prisma.walletLedger.create).not.toHaveBeenCalled();
+    await expect(service.findOne(listing.id)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+
+  it('cancels an unpaid approval on rejection without a debit', async () => {
+    prisma.listing.findUnique.mockResolvedValueOnce({
+      ...listing,
+      status: ListingStatus.APPROVED_UNPAID,
+    });
+    await service.moderate({ id: 'admin' }, listing.id, {
+      status: ListingStatus.REJECTED,
+      reason: 'Wrong category',
+    });
+    expect(prisma.transaction.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { status: TransactionStatus.CANCELLED },
+      }),
+    );
+    expect(prisma.walletAccount.update).not.toHaveBeenCalled();
+  });
+
+  it('excludes expired results and details between expiry sweeps', async () => {
+    prisma.listing.findMany.mockResolvedValue([]);
+    await service.findAll({ sort: 'newest' });
+    expect(prisma.listing.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          AND: expect.arrayContaining([
+            {
+              OR: [
+                { expiresAt: null },
+                { expiresAt: { gt: expect.any(Date) } },
+              ],
+            },
+          ]),
+        }),
+      }),
+    );
+    prisma.listing.findUnique.mockResolvedValue({
+      ...listing,
+      status: ListingStatus.ACTIVE,
+      expiresAt: new Date(0),
+    });
+    await expect(service.findOne(listing.id)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(prisma.listing.updateManyAndReturn).toHaveBeenCalledTimes(1);
   });
 
   it('bulk imports new listings as admin-approved active records', async () => {

@@ -1,6 +1,8 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { parseAttributes } from "@/lib/listing-attributes";
+
+import { revalidatePath, updateTag } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { assignableUserRoles } from "@/lib/admin-permissions";
@@ -8,6 +10,9 @@ import {
   changePassword,
   boostListing,
   completeBoostPayment,
+  failDevBoost,
+  updateBoostSlots,
+  endBoost,
   completeListingPayment,
   completeWalletTopUp,
   createAdvertisementBanner,
@@ -64,6 +69,7 @@ import {
   switchToSeller,
   updateSellerFormDefinition,
   uploadAdvertisementBannerImage,
+  uploadListingPhoto,
   upsertSellerBadgeType,
   upsertSellerPrivilegeQuota,
   upsertSellerPrivilegeTier,
@@ -98,6 +104,7 @@ import {
 } from "@/lib/redirects";
 import {
   clearAccessToken,
+  getAccessToken,
   getRefreshToken,
   setSessionTokens,
 } from "@/lib/session";
@@ -323,6 +330,9 @@ const requestPhoneOtpSchema = z.object({
 });
 
 const boostListingSchema = z.object({
+  requestId: z.string().uuid().optional(),
+  expectedPrice: z.coerce.number().min(0).optional(),
+  expectedCurrency: z.string().length(3).optional(),
   listingId: z.string().trim().min(1),
   packageId: z.string().trim().optional(),
   paymentMethod: z.enum(["GATEWAY", "WALLET"]).default("GATEWAY"),
@@ -624,6 +634,10 @@ const reportEmailDateFilterSchema = z
   .optional();
 
 const adminReportEmailSchema = z.object({
+  currency: z
+    .string()
+    .regex(/^[A-Z]{3}$/)
+    .optional(),
   reportType: z.enum([
     "monitoring",
     "active-listings",
@@ -687,32 +701,16 @@ function getActionMessage(error: unknown, fallback: string) {
   return fallback;
 }
 
-function parseAttributes(formData: FormData) {
-  const attributes: Record<string, unknown> = {};
 
-  for (const [key, value] of formData.entries()) {
-    if (!key.startsWith("attribute:") || typeof value !== "string") {
-      continue;
-    }
-
-    const trimmed = value.trim();
-
-    if (!trimmed) {
-      continue;
-    }
-
-    const attributeKey = key.replace("attribute:", "");
-
-    if (trimmed === "true" || trimmed === "false") {
-      attributes[attributeKey] = trimmed === "true";
-    } else if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
-      attributes[attributeKey] = Number(trimmed);
-    } else {
-      attributes[attributeKey] = trimmed;
-    }
+export async function uploadListingPhotoAction(file: File, uploadKey: string, owner: string) {
+  const { user, accessToken } = await requireSessionContext("/sell");
+  if (user.id !== owner) return { error: "Sign in as the original seller to resume." };
+  try {
+    const { id, url } = await uploadListingPhoto(accessToken, file, uploadKey);
+    return { id, url };
+  } catch (error) {
+    return { error: getActionMessage(error, "Photo upload interrupted.") };
   }
-
-  return attributes;
 }
 
 function parseImages(formData: FormData, title: string) {
@@ -725,12 +723,15 @@ function parseImages(formData: FormData, title: string) {
   }
 
   return imageValues
-    .flatMap((value) => {
+    .flatMap<{ url?: string; assetId?: string; altText: string }>((value) => {
       if (typeof value !== "string" || !value.trim()) {
         return [];
       }
 
       const trimmed = value.trim();
+      if (trimmed.startsWith("asset:")) {
+        return [{ assetId: trimmed.slice(6), altText: title }];
+      }
 
       try {
         const photo = JSON.parse(trimmed) as { dataUrl?: unknown };
@@ -744,7 +745,6 @@ function parseImages(formData: FormData, title: string) {
 
       return [{ url: trimmed, altText: title }];
     })
-    .slice(0, 20)
     .map((image, index) => ({
       ...image,
       isPrimary: index === 0,
@@ -833,7 +833,7 @@ function parseCategorySchemaDefinition(formData: FormData) {
           : undefined;
 
         if (!key || !label) {
-          continue;
+          throw new Error("Each question needs a key and label.");
         }
 
         fields.push({
@@ -852,7 +852,7 @@ function parseCategorySchemaDefinition(formData: FormData) {
 
     return { fields };
   } catch {
-    return undefined;
+    throw new Error("Check the question keys and labels before saving.");
   }
 }
 
@@ -1182,7 +1182,7 @@ export async function createListingAction(
   }
 
   const { accessToken } = await requireSessionContext("/sell");
-  let redirectPath = "/my-listings?listing=submitted";
+  const redirectPath = "/my-listings?listing=submitted";
 
   try {
     const payload = {
@@ -1215,7 +1215,7 @@ export async function createListingAction(
     };
   }
 
-  redirect(redirectPath);
+  return { redirectTo: redirectPath };
 }
 
 export async function saveListingDraftAction(
@@ -1321,7 +1321,7 @@ export async function updateListingAction(
 
   revalidatePath("/my-listings");
   revalidatePath(`/listings/${parsed.data.listingId}`);
-  redirect("/my-listings");
+  return { redirectTo: "/my-listings" };
 }
 
 export async function deleteListingAction(formData: FormData) {
@@ -1357,62 +1357,73 @@ export async function updateListingStatusAction(formData: FormData) {
 
 export async function boostListingAction(formData: FormData) {
   const parsed = boostListingSchema.safeParse({
+    requestId: formData.get("requestId") ?? undefined,
+    expectedPrice: formData.get("expectedPrice") ?? undefined,
+    expectedCurrency: formData.get("expectedCurrency") ?? undefined,
     listingId: formData.get("listingId"),
     packageId: cleanOptional(String(formData.get("packageId") ?? "")),
     paymentMethod: formData.get("paymentMethod") || "GATEWAY",
-    placement: formData.get("placement"),
+    placement: formData.get("placement") || undefined,
     durationDays: formData.get("durationDays") || undefined,
   });
 
-  const { accessToken } = await requireSessionContext("/my-listings");
-
-  if (parsed.success) {
-    const payload = parsed.data.packageId
-      ? {
-          packageId: parsed.data.packageId,
-          paymentMethod: parsed.data.paymentMethod,
-        }
-      : {
-          placement: parsed.data.placement,
-          durationDays: parsed.data.durationDays,
-          paymentMethod: parsed.data.paymentMethod,
-        };
-    const boost = await boostListing(accessToken, parsed.data.listingId, {
-      ...payload,
-    });
-
-    const completedBoost =
-      parsed.data.paymentMethod === "WALLET"
-        ? boost
-        : await completeBoostPayment(
-            accessToken,
-            boost.id,
-            parsed.data.packageId
-              ? { providerRef: boost.payment?.providerRef }
-              : {
-                  durationDays: parsed.data.durationDays,
-                  providerRef: boost.payment?.providerRef,
-                },
-          );
-    const checkoutParams = new URLSearchParams({
-      status: completedBoost.transaction?.status ?? "SUCCEEDED",
-      listingId: parsed.data.listingId,
-    });
-
-    if (completedBoost.transaction?.id) {
-      checkoutParams.set("transactionId", completedBoost.transaction.id);
-    }
-
-    revalidatePath("/");
-    revalidatePath("/search");
-    revalidatePath("/my-listings");
-    revalidatePath("/transactions");
-    revalidatePath(`/listings/${parsed.data.listingId}`);
-
-    redirect(`/boosts/${boost.id}/checkout?${checkoutParams.toString()}`);
+  if (!parsed.success) {
+    return { kind: "error" as const, message: "Check the selected boost package." };
   }
+  // The proxy refreshes the cookie and the API authorizes the seller on purchase.
+  const accessToken = await getAccessToken();
+  if (!accessToken) {
+    return { kind: "error" as const, message: "Please sign in again." };
+  }
+  const { listingId, packageId, paymentMethod, requestId, expectedPrice,
+    expectedCurrency, placement, durationDays } = parsed.data;
+  try {
+    const boost = await boostListing(accessToken, listingId, {
+      paymentMethod, requestId, expectedPrice, expectedCurrency,
+      ...(packageId ? { packageId } : { placement, durationDays }),
+    });
+    const receipt = `/boosts/${boost.id}/checkout`;
+    if (paymentMethod === "WALLET" && boost.transaction?.status === "SUCCEEDED") {
+      return { kind: "paid" as const, status: boost.status, receipt };
+    }
+    const checkout = boost.payment?.provider !== "dev" && boost.payment?.checkoutUrl;
+    return { kind: "checkout" as const, receipt: checkout || receipt };
+  } catch (error) {
+    if (error instanceof MarketplaceApiError && error.status < 500) {
+      return { kind: "error" as const, message: error.message };
+    }
+    return { kind: "unknown" as const };
+  }
+}
 
-  redirect("/my-listings");
+export async function developmentBoostAction(form: FormData) {
+  const { accessToken } = await requireSessionContext("/my-listings");
+  const id = z.string().uuid().parse(form.get("boostId"));
+  const path = "/boosts/" + id + "/checkout";
+  try {
+    if (form.get("result") === "fail") await failDevBoost(accessToken, id);
+    else await completeBoostPayment(accessToken, id);
+  } catch {
+    redirect(path + "?error=1");
+  }
+  revalidatePath("/my-listings");
+  revalidatePath("/search");
+  redirect(path);
+}
+
+export async function manageBoostAction(form: FormData) {
+  const path = "/admin/boosts";
+  const { accessToken } = await requireSessionContext(path);
+  const id = z.string().uuid().parse(form.get("id"));
+  try {
+    if (form.has("slots"))
+      await updateBoostSlots(accessToken, id, Number(form.get("slots")));
+    else await endBoost(accessToken, id);
+  } catch {
+    redirect(path + "?result=error");
+  }
+  revalidatePath(path);
+  redirect(path + "?result=saved");
 }
 
 export async function completeListingPaymentAction(formData: FormData) {
@@ -2047,6 +2058,9 @@ export async function moderateListingAction(formData: FormData) {
   revalidatePath("/admin");
   revalidatePath("/admin/listings");
   revalidatePath(`/listings/${listingId}`);
+  revalidatePath("/my-listings");
+  revalidatePath("/search");
+  revalidatePath("/");
   revalidatePath(returnTo);
   redirect(withQueryParam(returnTo, { moderation: "updated" }));
 }
@@ -2443,6 +2457,7 @@ export async function updateListingReportAction(formData: FormData) {
 
 export async function sendAdminReportEmailAction(formData: FormData) {
   const parsed = adminReportEmailSchema.safeParse({
+    currency: formData.get("currency") || undefined,
     reportType: formData.get("reportType"),
     recipient: formData.get("recipient"),
     subject: cleanOptional(String(formData.get("subject") ?? "")),
@@ -2474,6 +2489,7 @@ export async function sendAdminReportEmailAction(formData: FormData) {
 
   const { accessToken } = await requireSessionContext(returnTo);
   const filters = {
+    currency: parsed.data.currency,
     days: parsed.data.days,
     from: parsed.data.from,
     to: parsed.data.to,
@@ -2659,6 +2675,7 @@ export async function createCategoryAction(
     };
   }
 
+  updateTag("marketplace-categories");
   revalidatePath("/admin");
   revalidatePath(returnTo);
   return { message: "Category saved." };
@@ -2704,6 +2721,7 @@ export async function bulkImportCategoriesAction(
 
   try {
     const result = await bulkImportCategories(accessToken, parsed.data);
+    updateTag("marketplace-categories");
 
     revalidatePath("/admin");
     revalidatePath("/admin/categories");
@@ -2861,6 +2879,7 @@ export async function updateCategoryAction(formData: FormData) {
     );
   }
 
+  updateTag("marketplace-categories");
   revalidatePath("/admin");
   revalidatePath(returnTo);
   redirect(withQueryParam(returnTo, { category: "updated" }));
@@ -2889,6 +2908,7 @@ export async function deleteCategoryAction(formData: FormData) {
     );
   }
 
+  updateTag("marketplace-categories");
   revalidatePath("/admin");
   revalidatePath(returnTo);
   redirect(withQueryParam(returnTo, { category: "deleted" }));

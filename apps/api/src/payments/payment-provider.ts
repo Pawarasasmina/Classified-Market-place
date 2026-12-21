@@ -18,6 +18,10 @@ export type PaymentIntent = {
 };
 
 export type PaymentWebhookEvent = {
+  // Set by a trusted provider adapter after checking the signed event.
+  verified?: boolean;
+  amount?: string;
+  currency?: string;
   provider: string;
   providerRef: string;
   status: 'succeeded' | 'failed' | 'cancelled' | 'refunded';

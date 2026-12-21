@@ -1,3 +1,6 @@
+import { listingReindexInclude } from '../public-projection';
+import { PrismaService } from '../../prisma/prisma.service';
+import { publicListingWhere } from '../../listings/listing-visibility';
 import { Injectable, Logger } from '@nestjs/common';
 import { LISTINGS_CURRENT_ALIAS } from '../constants/elasticsearch-indices.constants';
 import { ElasticsearchService } from '../elasticsearch.service';
@@ -6,15 +9,47 @@ import type {
   ListingSearchDocument,
 } from '../elasticsearch.types';
 
+const publicAttributes = new Set([
+  'city',
+  'area',
+  'brand',
+  'make',
+  'model',
+  'year',
+  'condition',
+  'color',
+  'mileage',
+  'fuelType',
+  'transmission',
+  'bodyType',
+  'bedrooms',
+  'bathrooms',
+]);
+
 type UnknownRecord = Record<string, unknown>;
 
 @Injectable()
 export class ListingsIndexer {
   private readonly logger = new Logger(ListingsIndexer.name);
 
-  constructor(private readonly elasticsearchService: ElasticsearchService) {}
+  constructor(
+    private readonly elasticsearchService: ElasticsearchService,
+    private readonly prisma: PrismaService,
+  ) {}
+
+  async backfill(documents: { id: string }[], index = LISTINGS_CURRENT_ALIAS) {
+    return this.elasticsearchService.backfill(index, documents);
+  }
 
   async indexListing(listing: unknown): Promise<void> {
+    const id = this.readString(this.toRecord(listing)?.id);
+    if (!id) throw new Error('Missing listing id');
+    const current = await this.prisma.listing.findUnique({
+      where: { id, ...publicListingWhere() },
+      include: listingReindexInclude,
+    });
+    if (!current) return this.deleteListing(id);
+    listing = current;
     const document = this.mapListingToDocument(listing);
 
     try {
@@ -89,10 +124,6 @@ export class ListingsIndexer {
     const sellerId =
       this.readString(source.sellerId) ?? this.readString(seller?.id);
     const sellerName = this.readSellerName(seller, source);
-    const sellerKycLevel =
-      this.readInteger(source.sellerKycLevel) ??
-      this.readInteger(seller?.kycLevel) ??
-      this.readInteger(sellerProfile?.kycLevel);
     const sellerVerified = this.readSellerVerified(source, seller);
     const boostRankScore = this.readBoostRankScore(source);
     const viewCount = this.readCount(source, 'viewCount', 'views');
@@ -118,12 +149,12 @@ export class ListingsIndexer {
     this.assignIfDefined(document, 'currency', currency?.toUpperCase());
     this.assignIfDefined(document, 'status', status);
     this.assignIfDefined(document, 'location', location);
+    this.assignIfDefined(document, 'locationLabel', this.readString(source.location));
     this.assignIfDefined(document, 'city', city);
     this.assignIfDefined(document, 'area', area);
     this.assignIfDefined(document, 'attributes', attributes);
     this.assignIfDefined(document, 'sellerId', sellerId);
     this.assignIfDefined(document, 'sellerName', sellerName);
-    this.assignIfDefined(document, 'sellerKycLevel', sellerKycLevel);
     this.assignIfDefined(document, 'sellerVerified', sellerVerified);
     this.assignIfDefined(document, 'boostRankScore', boostRankScore);
     this.assignIfDefined(document, 'viewCount', viewCount);
@@ -267,7 +298,8 @@ export class ListingsIndexer {
     >((result, [key, attributeValue]) => {
       const normalizedKey = key.trim();
 
-      if (!normalizedKey) {
+      // Dynamic mappings still store unknown keys in _source.
+      if (!publicAttributes.has(normalizedKey)) {
         return result;
       }
 

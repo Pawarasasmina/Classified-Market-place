@@ -28,6 +28,7 @@ type ParsedSheet = {
 type PreviewRow = {
   hasAnyValue: boolean;
   missingName: boolean;
+  questionError?: string;
   payload: {
     description?: string;
     dynamicQuestionCount?: number;
@@ -454,6 +455,7 @@ function extractQuestionSchema(
   row: string[],
   headerIndexes: Map<string, number>,
   questionGroups: QuestionColumnGroup[],
+  errors: string[],
 ) {
   const fields: AttributeField[] = [];
 
@@ -464,18 +466,30 @@ function extractQuestionSchema(
     };
 
     const label = getCell(group.label);
-    const key = slugify(getCell(group.key) || label);
+    const key = getCell(group.key) || slugify(label);
     const rawType = getCell(group.type);
     const type = parseQuestionType(rawType);
-    const required = parseBooleanValue(getCell(group.required)) ?? false;
+    const rawRequired = getCell(group.required);
+    const required = parseBooleanValue(rawRequired);
+    if (!label && !key && !rawType && !rawRequired && !getCell(group.options) && !getCell(group.placeholder)) continue;
+    if (!label || !key || fields.some((field) => field.key === key)) {
+      errors.push("Each question needs a label and a unique key.");
+      continue;
+    }
+    if (type === "text" && rawType && rawType.toLowerCase() !== "text") {
+      errors.push("Invalid question type for " + label);
+    }
+    if (rawRequired && required === undefined) {
+      errors.push("Use yes or no for the required flag on " + label);
+    }
     const placeholder = getCell(group.placeholder) || undefined;
     const options =
       type === "select"
         ? parseQuestionOptions(getCell(group.options))
         : undefined;
 
-    if (!label || !key) {
-      continue;
+    if (type === "select" && (!options?.length || new Set(options).size !== options.length)) {
+      errors.push("Provide unique options for " + label);
     }
 
     fields.push({
@@ -520,10 +534,12 @@ function buildPreviewRows(
     const useParentQuestionsValue = useParentQuestionsHeader
       ? (row[headerIndexes.get(useParentQuestionsHeader) ?? -1] ?? "").trim()
       : "";
+    const errors: string[] = [];
     const schemaDefinition = extractQuestionSchema(
       row,
       headerIndexes,
       questionGroups,
+      errors,
     );
     const useParentQuestions = parseBooleanValue(useParentQuestionsValue);
 
@@ -549,6 +565,7 @@ function buildPreviewRows(
       payload,
       hasAnyValue,
       missingName: hasAnyValue && !payload.name,
+      questionError: errors[0],
     };
   });
 }
@@ -653,10 +670,11 @@ export function CategoryBulkTools({
     () => buildPreviewRows(parsedSheet, mappings),
     [mappings, parsedSheet],
   );
+  const invalid = previewRows.find((row) => row.questionError);
   const readyRows = useMemo(
     () =>
       previewRows
-        .filter((row) => row.hasAnyValue && !row.missingName)
+        .filter((row) => row.hasAnyValue && !row.missingName && !row.questionError)
         .map(({ payload }) => ({
           name: payload.name,
           slug: payload.slug,
@@ -796,6 +814,7 @@ export function CategoryBulkTools({
             <p className="mt-4 text-xs font-semibold text-[var(--muted)]">
               Detected delimiter:{" "}
               {parsedSheet.delimiter === "\t" ? "tab" : parsedSheet.delimiter}.{" "}
+              {invalid ? <span role="alert" className="block text-red-700">Row {invalid.rowNumber} - {invalid.questionError}</span> : null}
               {skippedRows} rows will be skipped because the mapped category
               name is blank.{" "}
               {questionSupportEnabled ? detectedQuestionColumns : "No"} question
@@ -920,7 +939,7 @@ export function CategoryBulkTools({
 
                 <div className="mt-4">
                   <AdminSubmitButton
-                    disabled={!canEdit || readyRows.length === 0}
+                    disabled={!canEdit || Boolean(invalid) || readyRows.length === 0}
                     className="action-primary w-full px-4 py-3 text-sm font-bold"
                     pendingText="Importing categories..."
                   >
@@ -958,12 +977,12 @@ export function CategoryBulkTools({
                           </p>
                           <span
                             className={`rounded-full px-2.5 py-1 text-[0.65rem] font-black uppercase tracking-[0.18em] ${
-                              row.missingName
+                              row.missingName || row.questionError
                                 ? "bg-[#fff3ef] text-[#9f321e]"
                                 : "bg-[rgba(31,122,95,0.12)] text-[var(--success)]"
                             }`}
                           >
-                            {row.missingName ? "Needs name" : "Ready"}
+                            {row.questionError || (row.missingName ? "Needs name" : "Ready")}
                           </span>
                         </div>
                         <div className="mt-3 grid gap-2 text-xs text-[var(--muted)] sm:grid-cols-2">

@@ -17,6 +17,7 @@ import {
 import type { Transaction } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { ListingsIndexer } from '../search/indexers/listings.indexer';
 import { PAYMENT_PROVIDER } from './payment-provider';
 import type {
   PaymentIntent,
@@ -36,7 +37,12 @@ type CompleteBoostPaymentInput = {
   durationDays?: number;
 };
 
-const defaultBoostDurationDays = 7;
+import {
+  indexBoosts,
+  lockBoosts,
+  paidWindow,
+  syncBoosts,
+} from '../boosts/boost-scheduling';
 
 const boostInclude = {
   listing: {
@@ -73,26 +79,6 @@ function isAdminRole(role: string) {
   return role.toUpperCase() === 'ADMIN';
 }
 
-function addDays(date: Date, days: number) {
-  const next = new Date(date);
-  next.setUTCDate(next.getUTCDate() + days);
-  return next;
-}
-
-function parseDateInput(value: string | undefined, fallback: Date) {
-  if (!value) {
-    return fallback;
-  }
-
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) {
-    throw new BadRequestException('Boost dates must be valid ISO timestamps');
-  }
-
-  return date;
-}
-
 function mergeMetadata(
   existing: Prisma.JsonValue | null,
   next: Prisma.InputJsonObject,
@@ -117,6 +103,7 @@ export class PaymentsService {
     @Inject(PAYMENT_PROVIDER)
     private readonly paymentProvider: PaymentProvider,
     private readonly notifications?: NotificationsService,
+    private readonly listingsIndexer?: ListingsIndexer,
   ) {}
 
   get providerName() {
@@ -185,6 +172,42 @@ export class PaymentsService {
         amount: input.amount.toFixed(2),
       })
       .then(async (paymentIntent) => {
+        if (
+          paymentIntent.provider !== this.providerName ||
+          !paymentIntent.providerRef ||
+          this.providerName === 'dev'
+        ) {
+          throw new BadRequestException(
+            'A configured gateway is required for listing fees',
+          );
+        }
+        const bound = await this.prisma.transaction.updateMany({
+          where: {
+            id: input.transactionId,
+            listingId: input.listingId,
+            userId: input.userId,
+            type: TransactionType.LISTING_FEE,
+            status: TransactionStatus.PENDING,
+            amount: input.amount,
+            currency: input.currency,
+            providerRef: null,
+            listing: { status: ListingStatus.APPROVED_UNPAID },
+          },
+          data: {
+            provider: paymentIntent.provider,
+            providerRef: paymentIntent.providerRef,
+            metadata: mergeMetadata(
+              (input.metadata ?? {}) as Prisma.JsonObject,
+              {
+                checkoutUrl: paymentIntent.checkoutUrl ?? null,
+              },
+            ),
+          },
+        });
+        if (!bound.count)
+          throw new BadRequestException(
+            'Listing fee request is no longer available',
+          );
         try {
           await this.notifications?.notifyPaymentRequested({
             userId: input.userId,
@@ -272,6 +295,7 @@ export class PaymentsService {
             title: true,
             status: true,
             sellerId: true,
+            categoryId: true,
           },
         },
       },
@@ -293,6 +317,16 @@ export class PaymentsService {
       );
     }
 
+    if (
+      this.providerName !== 'dev' ||
+      process.env.NODE_ENV === 'production' ||
+      boost.transaction.provider !== 'dev' ||
+      !boost.transaction.providerRef ||
+      (input.providerRef && input.providerRef !== boost.transaction.providerRef)
+    )
+      throw new BadRequestException(
+        'A verified payment confirmation is required',
+      );
     return this.activateBoostPayment(boost, boost.transaction, input);
   }
 
@@ -313,6 +347,7 @@ export class PaymentsService {
             title: true,
             status: true,
             sellerId: true,
+            categoryId: true,
           },
         },
       },
@@ -337,9 +372,9 @@ export class PaymentsService {
       );
     }
 
-    return this.completeListingFeeTransaction(transaction, {
-      providerRef: input.providerRef,
-    });
+    throw new ForbiddenException(
+      'Only a verified gateway confirmation can complete a listing fee',
+    );
   }
 
   async completeWalletTopUpPaymentForActor(
@@ -416,6 +451,7 @@ export class PaymentsService {
             title: true,
             status: true,
             sellerId: true,
+            categoryId: true,
           },
         },
       },
@@ -426,9 +462,8 @@ export class PaymentsService {
     }
 
     if (transaction.type === TransactionType.LISTING_FEE) {
-      return this.completeListingFeeTransaction(transaction, {
-        providerRef: event.providerRef,
-      });
+      this.assertListingConfirmation(transaction, event);
+      return this.completeListingFeeTransaction(transaction);
     }
 
     if (transaction.type === TransactionType.WALLET_TOP_UP) {
@@ -437,6 +472,7 @@ export class PaymentsService {
       });
     }
 
+    this.assertBoostConfirmation(transaction, event);
     const boost = await this.prisma.boost.findFirst({
       where: { transactionId: transaction.id },
       include: {
@@ -447,6 +483,7 @@ export class PaymentsService {
             title: true,
             status: true,
             sellerId: true,
+            categoryId: true,
           },
         },
       },
@@ -471,6 +508,22 @@ export class PaymentsService {
     });
   }
 
+  private assertBoostConfirmation(
+    transaction: Transaction,
+    event: PaymentWebhookEvent,
+  ) {
+    if (transaction.type !== 'BOOST_PURCHASE')
+      throw new BadRequestException('Invalid purchase');
+    if (
+      this.providerName === 'dev' &&
+      process.env.NODE_ENV !== 'production' &&
+      transaction.provider === 'dev' &&
+      transaction.providerRef
+    )
+      return;
+    this.assertListingConfirmation(transaction, event);
+  }
+
   private async markTransactionTerminal(event: PaymentWebhookEvent) {
     const transaction = await this.prisma.transaction.findFirst({
       where: {
@@ -483,6 +536,11 @@ export class PaymentsService {
       throw new NotFoundException('Transaction not found');
     }
 
+    if (transaction.type === TransactionType.LISTING_FEE) {
+      this.assertListingConfirmation(transaction, event);
+    }
+    if (transaction.type === 'BOOST_PURCHASE')
+      this.assertBoostConfirmation(transaction, event);
     const status = this.getTerminalTransactionStatus(event);
 
     if (transaction.status === status) {
@@ -493,8 +551,40 @@ export class PaymentsService {
       return { transaction, changed: false };
     }
 
+    if (transaction.type === 'BOOST_PURCHASE') {
+      const updated = await this.prisma.$transaction(async (tx) => {
+        await lockBoosts(tx);
+        const row = await tx.transaction.update({
+          where: { id: transaction.id, status: transaction.status },
+          data: {
+            status,
+            metadata: mergeMetadata(transaction.metadata, {
+              terminalPaymentStatus: event.status,
+              terminalAt: new Date().toISOString(),
+            }),
+          },
+        });
+        await tx.boost.updateMany({
+          where: {
+            transactionId: row.id,
+            status: { in: ['ACTIVE', 'SCHEDULED'] },
+          },
+          data: { status: 'CANCELLED' },
+        });
+        if (row.listingId) await syncBoosts(tx, [row.listingId], new Date());
+        return row;
+      });
+      if (updated.listingId)
+        await indexBoosts(this.listingsIndexer, [updated.listingId]);
+      return { transaction: updated, changed: true };
+    }
     const updatedTransaction = await this.prisma.transaction.update({
-      where: { id: transaction.id },
+      where: {
+        id: transaction.id,
+        ...(transaction.type === TransactionType.LISTING_FEE
+          ? { status: transaction.status }
+          : {}),
+      },
       data: {
         status,
         metadata: mergeMetadata(transaction.metadata, {
@@ -542,6 +632,7 @@ export class PaymentsService {
       startsAt: Date;
       endsAt: Date;
       listing: {
+        categoryId: string;
         id: string;
         title: string;
         status: ListingStatus;
@@ -573,130 +664,187 @@ export class PaymentsService {
     }
 
     const now = new Date();
-    const originalDurationMs = Math.max(
-      boost.endsAt.getTime() - boost.startsAt.getTime(),
-      defaultBoostDurationDays * 24 * 60 * 60 * 1000,
-    );
-    const startsAt = parseDateInput(input.startsAt, now);
-    const endsAt = parseDateInput(
-      input.endsAt,
-      input.durationDays
-        ? addDays(startsAt, input.durationDays)
-        : new Date(startsAt.getTime() + originalDurationMs),
-    );
-
-    if (endsAt.getTime() <= startsAt.getTime()) {
-      throw new BadRequestException(
-        'Boost end time must be after the start time',
-      );
-    }
-
-    if (endsAt.getTime() <= now.getTime()) {
-      throw new BadRequestException('Boost end time must be in the future');
-    }
-
+    if (input.startsAt || input.endsAt || input.durationDays)
+      throw new BadRequestException('Payment cannot override package dates');
     const updatedBoost = await this.prisma.$transaction(async (tx) => {
+      await lockBoosts(tx);
+      const current = await tx.boost.findUnique({
+        where: { id: boost.id },
+        include: { listing: true, transaction: true },
+      });
+      if (
+        !current ||
+        current.status !== 'SCHEDULED' ||
+        current.listing.status !== 'ACTIVE' ||
+        current.transaction?.status !== 'PENDING' ||
+        !current.transaction.providerRef ||
+        current.transaction.providerRef !== transaction.providerRef
+      )
+        throw new BadRequestException('Boost payment is no longer available');
+      const window = await paidWindow(
+        tx,
+        current.listing.categoryId,
+        boost.placement,
+        boost.startsAt,
+        boost.endsAt,
+        new Date(),
+      );
       await tx.transaction.update({
-        where: { id: transaction.id },
+        where: { id: transaction.id, status: 'PENDING' },
         data: {
-          status: TransactionStatus.SUCCEEDED,
-          providerRef: input.providerRef ?? transaction.providerRef,
+          status: 'SUCCEEDED',
+          providerRef: transaction.providerRef,
           metadata: mergeMetadata(transaction.metadata, {
             paidAt: now.toISOString(),
-            activatedStartsAt: startsAt.toISOString(),
-            activatedEndsAt: endsAt.toISOString(),
           }),
         },
       });
-
-      return tx.boost.update({
+      const result = await tx.boost.update({
         where: { id: boost.id },
-        data: {
-          status: BoostStatus.ACTIVE,
-          startsAt,
-          endsAt,
-        },
+        data: window,
         include: boostInclude,
       });
+      if (window.status === 'ACTIVE')
+        await syncBoosts(tx, [boost.listing.id], window.startsAt);
+      return result;
     });
-
-    try {
-      await this.notifications?.notifyBoostActivated({
-        userId: transaction.userId,
-        boostId: boost.id,
-        listingId: boost.listing.id,
-        listingTitle: boost.listing.title,
-        transactionId: transaction.id,
-        placement: boost.placement,
-        amount: transaction.amount,
-        currency: transaction.currency,
-        provider: transaction.provider,
-        providerRef: input.providerRef ?? transaction.providerRef,
-        startsAt,
-        endsAt,
-      });
-    } catch {
-      this.logger.warn(
-        `Could not persist boost activation notification for ${boost.id}`,
-      );
+    if (updatedBoost.status === 'ACTIVE') {
+      await indexBoosts(this.listingsIndexer, [boost.listing.id]);
+      const { startsAt, endsAt } = updatedBoost;
+      try {
+        await this.notifications?.notifyBoostActivated({
+          userId: transaction.userId,
+          boostId: boost.id,
+          listingId: boost.listing.id,
+          listingTitle: boost.listing.title,
+          transactionId: transaction.id,
+          placement: boost.placement,
+          amount: transaction.amount,
+          currency: transaction.currency,
+          provider: transaction.provider,
+          providerRef: input.providerRef ?? transaction.providerRef,
+          startsAt,
+          endsAt,
+        });
+      } catch {
+        this.logger.warn(
+          `Could not persist boost activation notification for ${boost.id}`,
+        );
+      }
     }
-
     await this.notifyTransactionStatusChanged({
       ...transaction,
       status: TransactionStatus.SUCCEEDED,
     });
-
     return updatedBoost;
   }
 
-  private async completeListingFeeTransaction(
-    transaction: Transaction & {
-      listing?: {
-        id: string;
-        title: string;
-        status: ListingStatus;
-        sellerId: string;
-      } | null;
-    },
-    input: { providerRef?: string },
+  // A14 sets verified only after server-side signature and provider checks.
+  private assertListingConfirmation(
+    transaction: Transaction,
+    event: PaymentWebhookEvent,
   ) {
-    if (transaction.status === TransactionStatus.SUCCEEDED) {
-      throw new BadRequestException('Listing payment has already succeeded');
+    if (
+      this.providerName === 'dev' ||
+      event.verified !== true ||
+      event.provider !== this.providerName ||
+      !event.providerRef ||
+      transaction.provider !== event.provider ||
+      transaction.providerRef !== event.providerRef ||
+      !event.amount ||
+      !/^\d+(\.\d{1,2})?$/.test(event.amount) ||
+      !transaction.amount.equals(event.amount) ||
+      transaction.currency !== event.currency
+    ) {
+      throw new BadRequestException(
+        'Listing fee confirmation is not verified or does not match the request',
+      );
     }
+  }
 
-    if (transaction.status !== TransactionStatus.PENDING) {
+  private async completeListingFeeTransaction(transaction: Transaction) {
+    if (transaction.status === TransactionStatus.SUCCEEDED) return transaction;
+    if (
+      transaction.status !== TransactionStatus.PENDING ||
+      !transaction.listingId
+    ) {
       throw new BadRequestException('Listing payment is not pending');
     }
-
-    const now = new Date();
-    const updatedTransaction = await this.prisma.transaction.update({
-      where: { id: transaction.id },
-      data: {
-        status: TransactionStatus.SUCCEEDED,
-        providerRef: input.providerRef ?? transaction.providerRef,
-        metadata: mergeMetadata(transaction.metadata, {
-          paidAt: now.toISOString(),
-        }),
-      },
-      include: {
-        listing: {
-          select: {
-            id: true,
-            title: true,
-            status: true,
-            sellerId: true,
-          },
+    const listingId = transaction.listingId;
+    const result = await this.prisma.$transaction(async (tx) => {
+      const listing = await tx.listing.findUnique({
+        where: { id: listingId },
+        include: { category: true },
+      });
+      if (
+        !listing ||
+        listing.sellerId !== transaction.userId ||
+        listing.listingPaymentMode !== 'PAID'
+      ) {
+        throw new BadRequestException(
+          'Listing fee owner or listing does not match',
+        );
+      }
+      const now = new Date();
+      const expiresAt = new Date(
+        now.getTime() + listing.category.listingExpiryDays * 86400000,
+      );
+      const claimed = await tx.listing.updateMany({
+        where: {
+          id: listingId,
+          status: ListingStatus.APPROVED_UNPAID,
+          sellerId: transaction.userId,
+          listingPaymentMode: 'PAID',
+          seller: { sellerProfile: { status: 'APPROVED' } },
         },
-      },
+        data: { status: ListingStatus.ACTIVE, publishedAt: now, expiresAt },
+      });
+      if (!claimed.count) {
+        const prior = await tx.transaction.findUnique({
+          where: { id: transaction.id },
+        });
+        if (prior?.status === TransactionStatus.SUCCEEDED) return null;
+        throw new BadRequestException(
+          'Listing is no longer approved for payment',
+        );
+      }
+      return tx.transaction.update({
+        where: {
+          id: transaction.id,
+          status: TransactionStatus.PENDING,
+          updatedAt: transaction.updatedAt,
+        },
+        data: {
+          status: TransactionStatus.SUCCEEDED,
+          metadata: mergeMetadata(transaction.metadata, {
+            paidAt: now.toISOString(),
+            verifiedListingPayment: true,
+          }),
+        },
+      });
     });
-
-    await this.notifyTransactionStatusChanged({
-      ...transaction,
-      status: TransactionStatus.SUCCEEDED,
-      providerRef: input.providerRef ?? transaction.providerRef,
-    });
-
-    return updatedTransaction;
+    if (!result)
+      return this.prisma.transaction.findUnique({
+        where: { id: transaction.id },
+      });
+    if (this.listingsIndexer) {
+      try {
+        const listing = await this.prisma.listing.findUnique({
+          where: { id: listingId, status: ListingStatus.ACTIVE },
+          include: {
+            seller: { select: { displayName: true } },
+            category: true,
+            images: true,
+            boosts: true,
+          },
+        });
+        if (listing) await this.listingsIndexer.indexListing(listing);
+      } catch {
+        this.logger.warn('Could not index paid listing ' + listingId);
+      }
+    }
+    await this.notifyTransactionStatusChanged(result);
+    return result;
   }
 
   private async completeWalletTopUpTransaction(

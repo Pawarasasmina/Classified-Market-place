@@ -19,7 +19,14 @@ export function ListingCard({
       : `No seller ratings yet (${listing.sellerReviewCount ?? 0} reviews)`;
 
   return (
-    <article className="listing-card group">
+    <article
+      className="listing-card group"
+      style={
+        listing.boostPlacements.includes("HIGHLIGHTED_LISTING")
+          ? { outline: "2px solid #8b5cf6", outlineOffset: 2 }
+          : undefined
+      }
+    >
       <div className="listing-card-media">
         <ListingImage
           src={media.src}

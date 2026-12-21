@@ -1,6 +1,6 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import type { SearchRequest } from '@elastic/elasticsearch/lib/api/types';
+import type { estypes } from '@elastic/elasticsearch';
 import type { App } from 'supertest/types';
 import request from 'supertest';
 import {
@@ -10,13 +10,14 @@ import {
 import { ElasticsearchService } from './elasticsearch.service';
 import { SearchController } from './search.controller';
 import { SearchService } from './search.service';
+import { PrismaService } from '../prisma/prisma.service';
 
 type MockElasticsearchService = {
   isAvailable: jest.MockedFunction<() => Promise<boolean>>;
   getClusterHealthStatus: jest.MockedFunction<() => Promise<'green'>>;
   aliasExists: jest.MockedFunction<(alias: string) => Promise<boolean>>;
   search: jest.MockedFunction<
-    (params: SearchRequest) => Promise<SearchResponseStub>
+    (params: estypes.SearchRequest) => Promise<SearchResponseStub>
   >;
 };
 
@@ -83,7 +84,7 @@ function createSearchResponse(
   };
 }
 
-function searchMockImplementation(params: SearchRequest) {
+function searchMockImplementation(params: estypes.SearchRequest) {
   return Promise.resolve(createSearchResponse(params.index));
 }
 
@@ -129,7 +130,7 @@ describe('SearchController e2e', () => {
         .fn<Promise<boolean>, [string]>()
         .mockResolvedValue(true),
       search: jest
-        .fn<Promise<SearchResponseStub>, [SearchRequest]>()
+        .fn<Promise<SearchResponseStub>, [estypes.SearchRequest]>()
         .mockImplementation(searchMockImplementation),
     };
 
@@ -137,6 +138,10 @@ describe('SearchController e2e', () => {
       controllers: [SearchController],
       providers: [
         SearchService,
+        {
+          provide: PrismaService,
+          useValue: { listing: { findMany: jest.fn().mockResolvedValue([]) } },
+        },
         {
           provide: ElasticsearchService,
           useValue: elasticsearchService,
@@ -215,6 +220,7 @@ describe('SearchController e2e', () => {
       { _score: { order: 'desc' } },
       { boostRankScore: 'desc' },
       { createdAt: 'desc' },
+      { id: 'asc' },
     ]);
   });
 
@@ -222,11 +228,16 @@ describe('SearchController e2e', () => {
     await request(httpServer()).get('/search/listings?sortBy=newest');
     expect(getLastSearchRequest(elasticsearchService).sort).toEqual([
       { createdAt: 'desc' },
+      { boostRankScore: 'desc' },
+      { id: 'asc' },
     ]);
 
     await request(httpServer()).get('/search/listings?sortBy=price_low');
     expect(getLastSearchRequest(elasticsearchService).sort).toEqual([
       { basePrice: 'asc' },
+      { boostRankScore: 'desc' },
+      { createdAt: 'desc' },
+      { id: 'asc' },
     ]);
   });
 

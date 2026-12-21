@@ -16,6 +16,7 @@ import { CategoryIcon } from "@/components/marketplace/category-icon";
 import { ColorProfileToggle } from "@/components/marketplace/color-profile-toggle";
 import { GoogleOneTapPrompt } from "@/components/marketplace/google-auth-form";
 import { NotificationBell } from "@/components/marketplace/notification-bell";
+import { accessExpiresAt, renewBeforeMs } from "@/lib/session-expiry";
 import { getAdminNavigationSections } from "@/lib/admin-navigation";
 import { hasAnyAdminPermission } from "@/lib/admin-permissions";
 import {
@@ -796,6 +797,32 @@ export function MarketplaceShell({
   const router = useRouter();
   const searchParams = useSearchParams();
   const admin = isAdminUser(user);
+  useEffect(() => {
+    if (!accessToken) return;
+    const expires = accessExpiresAt(accessToken);
+    if (!expires) return;
+    // Keep long-running chat and notification sockets supplied with a fresh token.
+    const due = expires - renewBeforeMs / 2;
+    let timer: number;
+    function check() {
+      window.clearTimeout(timer);
+      if (document.hidden || !navigator.onLine) return;
+      if (Date.now() >= due) {
+        router.refresh();
+        timer = window.setTimeout(check, 30_000);
+      } else {
+        timer = window.setTimeout(check, due - Date.now());
+      }
+    }
+    check();
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("online", check);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("online", check);
+    };
+  }, [accessToken, router]);
   const customerPreview = admin && searchParams.get("view") === "customer";
   const adminShell = admin && !customerPreview;
   const adminLogin =

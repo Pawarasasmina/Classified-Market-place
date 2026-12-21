@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { requireSessionContext } from "@/lib/auth-dal";
-import { fetchTransaction } from "@/lib/marketplace-api";
+import { notFound } from "next/navigation";
+import { developmentBoostAction } from "@/app/(main)/actions";
+import { fetchBoostHistory } from "@/lib/marketplace-api";
 import { type ApiTransactionStatus } from "@/lib/marketplace";
 
 type BoostCheckoutPageProps = {
@@ -8,7 +10,7 @@ type BoostCheckoutPageProps = {
     boostId: string;
   }>;
   searchParams: Promise<{
-    status?: ApiTransactionStatus;
+    error?: string;
     listingId?: string;
     transactionId?: string;
   }>;
@@ -53,14 +55,48 @@ export default async function BoostCheckoutPage(props: BoostCheckoutPageProps) {
   const params = await props.params;
   const searchParams = await props.searchParams;
   const { accessToken } = await requireSessionContext("/my-listings");
-  const transaction = searchParams.transactionId
-    ? await fetchTransaction(accessToken, searchParams.transactionId).catch(
-        () => null,
-      )
-    : null;
-  const status = transaction?.status ?? searchParams.status;
-  const copy = getStatusCopy(status);
-  const listingId = transaction?.listingId ?? searchParams.listingId;
+  const { history, now } = await fetchBoostHistory(accessToken);
+  const boost = history.find(
+    (row) => row.id === params.boostId,
+  );
+  if (!boost) notFound();
+  const transaction = boost.transaction;
+  const status = transaction?.status;
+  const listingId = boost.listingId;
+  const pending =
+    status === "PENDING" &&
+    boost.status === "SCHEDULED" &&
+    transaction?.provider === "dev";
+  const waiting = boost.status === "SCHEDULED" && status === "SUCCEEDED";
+  const days = Math.round(
+    (Date.parse(boost.endsAt) - Date.parse(boost.startsAt)) / 86400000,
+  );
+  const copy =
+    boost.status === "EXPIRED"
+      ? {
+          eyebrow: "Campaign ended",
+          title: "This promotion has ended",
+          body: "View your receipt in purchase history.",
+        }
+      : waiting
+        ? {
+            eyebrow: "Payment complete",
+            title:
+              Date.parse(boost.startsAt) > now
+                ? "Your promotion is scheduled"
+                : "You're in the queue",
+            body:
+              "Your full " +
+              days +
+              "-day campaign starts when a slot is available. No further payment is needed.",
+          }
+        : pending
+          ? {
+              eyebrow: "Development gateway",
+              title: "Review your promotion",
+              body: "Simulate a payment outcome. No real money will be charged.",
+            }
+          : getStatusCopy(status);
 
   return (
     <div className="page max-w-4xl">
@@ -72,22 +108,68 @@ export default async function BoostCheckoutPage(props: BoostCheckoutPageProps) {
         </p>
       </section>
 
+      {searchParams.error ? (
+        <p role="alert" className="mt-4 text-red-600">
+          Could not confirm payment. Check purchase history before retrying.
+        </p>
+      ) : null}
       <section className="mt-6 grid gap-4 sm:grid-cols-2">
         <div className="panel">
-          <p className="text-sm text-[var(--muted)]">Boost ID</p>
-          <p className="mt-2 break-all text-lg font-black">{params.boostId}</p>
+          <p className="text-sm text-[var(--muted)]">
+            {boost.package?.name ?? boost.placement}
+          </p>
+          <p className="mt-2 break-all text-lg font-black">
+            {boost.listing?.title}
+          </p>
+          <p className="mt-2 text-sm text-[var(--muted)]">
+            {boost.status === "ACTIVE"
+              ? "Ends " +
+                new Date(boost.endsAt).toLocaleString("en-GB", {
+                  timeZone: "Asia/Dubai",
+                }) +
+                " GST"
+              : boost.status === "SCHEDULED"
+                ? days + " days"
+                : boost.status}
+          </p>
         </div>
         <div className="panel">
           <p className="text-sm text-[var(--muted)]">Transaction</p>
           <p className="mt-2 text-lg font-black">
-            {transaction?.amountLabel ?? "Pending"}
+            {transaction
+              ? transaction.currency +
+                " " +
+                Number(transaction.amount).toFixed(2)
+              : "Pending"}
           </p>
           <p className="mt-1 text-sm text-[var(--muted)]">
-            {transaction?.statusLabel ?? status ?? "Pending"}
+            {status ?? "Pending"}
           </p>
         </div>
       </section>
 
+      {pending ? (
+        <form
+          action={developmentBoostAction}
+          className="panel mt-5 flex flex-wrap gap-3"
+        >
+          <input type="hidden" name="boostId" value={boost.id} />
+          <button
+            className="action-primary px-5 py-3 font-bold"
+            name="result"
+            value="pay"
+          >
+            Confirm test payment
+          </button>
+          <button
+            name="result"
+            value="fail"
+            className="action-secondary px-5 py-3"
+          >
+            Simulate failure
+          </button>
+        </form>
+      ) : null}
       <div className="mt-6 flex flex-wrap gap-3">
         {listingId ? (
           <Link

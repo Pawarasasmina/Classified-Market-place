@@ -21,12 +21,24 @@ import { ReportEntityDto } from './dto/report-entity.dto';
 import { SendMessageDto } from './dto/send-message.dto';
 import { UpdateConversationPreferencesDto } from './dto/update-conversation-preferences.dto';
 import { UpdateOfferDto } from './dto/update-offer.dto';
+import { MessagingGateway } from './messaging.gateway';
 import { MessagingService } from './messaging.service';
 
 @Controller('messaging')
 @UseGuards(JwtAuthGuard)
 export class MessagingController {
-  constructor(private readonly messagingService: MessagingService) {}
+  constructor(
+    private readonly messagingService: MessagingService,
+    private readonly gateway: MessagingGateway,
+  ) {}
+
+  @Get('listings/:listingId/interaction')
+  interaction(
+    @CurrentUser() user: { id: string },
+    @Param('listingId') listingId: string,
+  ) {
+    return this.messagingService.qualifyingInteraction(user.id, listingId);
+  }
 
   @Get('conversations')
   findConversations(
@@ -58,20 +70,31 @@ export class MessagingController {
 
   @Post('conversations/:conversationId/messages')
   @UseGuards(VerifiedPhoneGuard)
-  sendMessage(
+  async sendMessage(
     @CurrentUser() user: { id: string },
     @Param('conversationId') conversationId: string,
     @Body() dto: SendMessageDto,
   ) {
-    return this.messagingService.sendMessage(user.id, conversationId, dto);
+    const result = await this.messagingService.sendMessage(
+      user.id,
+      conversationId,
+      dto,
+    );
+    await this.gateway.publish(conversationId, 'message:new', result);
+    return result;
   }
 
   @Post('conversations/:conversationId/read')
-  markRead(
+  async markRead(
     @CurrentUser() user: { id: string },
     @Param('conversationId') conversationId: string,
   ) {
-    return this.messagingService.markRead(user.id, conversationId);
+    const result = await this.messagingService.markRead(
+      user.id,
+      conversationId,
+    );
+    await this.gateway.publish(conversationId, 'message:read', result);
+    return result;
   }
 
   @Patch('conversations/:conversationId/preferences')
@@ -88,16 +111,20 @@ export class MessagingController {
   }
 
   @Post('conversations/:conversationId/block')
-  blockConversationCounterpart(
+  async blockConversationCounterpart(
     @CurrentUser() user: { id: string },
     @Param('conversationId') conversationId: string,
     @Body() dto: BlockConversationCounterpartDto,
   ) {
-    return this.messagingService.blockConversationCounterpart(
+    const result = await this.messagingService.blockConversationCounterpart(
       user.id,
       conversationId,
       dto.reason,
     );
+    await this.gateway.publish(conversationId, 'conversation:changed', {
+      conversationId,
+    });
+    return result;
   }
 
   @Post('conversations/:conversationId/report')
@@ -123,12 +150,18 @@ export class MessagingController {
   }
 
   @Patch('messages/:messageId/offer')
-  updateOffer(
+  async updateOffer(
     @CurrentUser() user: { id: string },
     @Param('messageId') messageId: string,
     @Body() dto: UpdateOfferDto,
   ) {
-    return this.messagingService.updateOffer(user.id, messageId, dto);
+    const result = await this.messagingService.updateOffer(
+      user.id,
+      messageId,
+      dto,
+    );
+    await this.gateway.publishOffer(result);
+    return result;
   }
 
   @Get('admin/reports')
@@ -139,15 +172,22 @@ export class MessagingController {
   }
 
   @Delete('messages/:messageId')
-  deleteMessage(
+  async deleteMessage(
     @CurrentUser() user: { id: string },
     @Param('messageId') messageId: string,
     @Query('scope') scope?: string,
   ) {
-    return this.messagingService.deleteMessage(
+    const result = await this.messagingService.deleteMessage(
       user.id,
       messageId,
       scope === 'me' ? 'me' : 'everyone',
     );
+    if (result.scope === 'everyone')
+      await this.gateway.publish(
+        result.conversationId,
+        'message:deleted',
+        result.message,
+      );
+    return result;
   }
 }

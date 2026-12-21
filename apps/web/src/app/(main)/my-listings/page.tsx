@@ -1,6 +1,7 @@
+import { BoostPicker } from "@/components/marketplace/boost-picker";
 import Link from "next/link";
+import { ListingImage } from "@/components/marketplace/listing-image";
 import {
-  boostListingAction,
   deleteListingAction,
   updateListingStatusAction,
   walletTopUpAction,
@@ -10,6 +11,7 @@ import { SellerRatingSummary } from "@/components/marketplace/seller-rating-summ
 import { requireSessionContext } from "@/lib/auth-dal";
 import {
   fetchBoostPackages,
+  fetchBoostHistory,
   fetchMyListingQuota,
   fetchMyListings,
   fetchMySellerProfile,
@@ -160,7 +162,7 @@ function getBoostOptionSummaries({
   return boostPackages.map((boostPackage) => {
     const price = Number(boostPackage.price);
     const eligibleListings = activeUnboostedListings.filter((listing) =>
-      isBoostPackageAvailableForListing(boostPackage, listing),
+      getAvailablePackages(boostPackages, listing).includes(boostPackage),
     );
     const walletAffordable =
       boostPackage.currency === wallet.currency &&
@@ -254,7 +256,7 @@ function getListingPaymentInfo(
   const transaction = listingFeeTransactions.get(listing.id);
   const status = transaction
     ? transaction.status
-    : listing.listingPaymentMode === "PAID"
+    : listing.status === "Approved unpaid"
       ? "PENDING"
       : listing.paidPriorityEnabled
         ? "MANUAL_PAID"
@@ -268,14 +270,17 @@ function getListingPaymentInfo(
         : undefined) ??
       (listing.paidPriorityEnabled ? "Manual priority" : "No listing fee"),
     createdLabel: transaction?.createdLabel,
-    detail: transaction
+    detail: !transaction && listing.listingPaymentMode === "PAID" && listing.status !== "Approved unpaid"
+      ? listing.status === "Pending" ? "Fee assessed after approval. No payment due yet." : "No payment requested."
+      : transaction
       ? `${transaction.amountLabel} / ${transaction.statusLabel}`
       : listing.listingPaymentMode === "PAID"
-        ? "Paid listing fallback created after free quota was used"
+        ? "Waiting for payment confirmation"
         : listing.paidPriorityEnabled
           ? "Admin-paid priority is enabled"
           : "Covered by free listing allowance",
-    label: getListingPaymentLabel(status),
+    label: !transaction && listing.listingPaymentMode === "PAID" && listing.status !== "Approved unpaid"
+      ? "No payment due" : getListingPaymentLabel(status),
     status,
     tone: getListingPaymentTone(status),
     transaction,
@@ -300,7 +305,7 @@ function getListingPaymentSummary(
         info.status === "REFUNDED"
       ) {
         summary.needsAttention += 1;
-      } else {
+      } else if (listing.listingPaymentMode !== "PAID") {
         summary.included += 1;
       }
 
@@ -1277,8 +1282,23 @@ function getAvailablePackages(
   boostPackages: Awaited<ReturnType<typeof fetchBoostPackages>>,
   listing: Awaited<ReturnType<typeof fetchMyListings>>[number],
 ) {
-  return boostPackages.filter((boostPackage) =>
-    isBoostPackageAvailableForListing(boostPackage, listing),
+  const candidates = boostPackages.filter((p) =>
+    isBoostPackageAvailableForListing(p, listing),
+  );
+  const scope = (p: (typeof candidates)[number]) =>
+    p.categories?.some((c) => c.categoryId === listing.categoryId)
+      ? 2
+      : p.categories?.length
+        ? 1
+        : 0;
+  return candidates.filter(
+    (p) =>
+      !candidates.some(
+        (q) =>
+          q.placement === p.placement &&
+          q.durationDays === p.durationDays &&
+          scope(q) > scope(p),
+      ),
   );
 }
 
@@ -1471,6 +1491,7 @@ function SellerOnboardingInsights({
 type MyListingsPageProps = {
   searchParams: Promise<{
     listing?: string;
+    boostError?: string;
   }>;
 };
 
@@ -1533,6 +1554,7 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
   const [
     listings,
     boostPackages,
+    { history, now: campaignTime },
     wallet,
     listingQuota,
     ratingSummary,
@@ -1541,6 +1563,7 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
   ] = await Promise.all([
     fetchMyListings(accessToken),
     fetchBoostPackages(),
+    fetchBoostHistory(accessToken),
     fetchMyWallet(accessToken),
     fetchMyListingQuota(accessToken),
     fetchSellerRatingSummary(user.id),
@@ -1594,6 +1617,11 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
 
   return (
     <div className="page seller-dashboard-page grid gap-4">
+      {searchParams.boostError ? (
+        <div role="alert" className="panel border-red-300 text-red-600">
+          {searchParams.boostError}
+        </div>
+      ) : null}
       {searchParams.listing === "submitted" ? (
         <section className="panel border-[var(--panel-line)] bg-[var(--surface-strong)] px-5 py-4">
           <p className="section-eyebrow">Listing submitted</p>
@@ -1737,13 +1765,11 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
                 className="panel seller-listing-row grid gap-4 md:grid-cols-[11rem_1fr_minmax(13rem,16rem)] md:items-start"
               >
                 <div className="seller-listing-row__media overflow-hidden rounded-md bg-[var(--surface-strong)]">
-                  {listing.imageUrls[0] ? (
-                    <img
-                      src={listing.imageUrls[0]}
-                      alt=""
-                      className="h-full w-full object-cover"
-                    />
-                  ) : null}
+                  <ListingImage
+                    src={listing.imageUrls[0]}
+                    alt={listing.title}
+                    className="h-full w-full object-cover"
+                  />
                 </div>
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -1777,6 +1803,11 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
                         ? ` on ${formatReviewDate(listing.submittedAt)}`
                         : ""}. Waiting for admin review.
                     </div>
+                  ) : null}
+                  {listing.status === "Approved unpaid" ? (
+                    <p className="mt-2 rounded-md border border-[var(--line)] px-3 py-2 text-sm">
+                      Approved. Your listing stays private until payment is confirmed.
+                    </p>
                   ) : null}
                   {listing.status === "Rejected" ? (
                     <div className="mt-2 rounded-md border border-[rgba(217,93,57,0.24)] bg-[var(--brand-soft)] px-3 py-2 text-sm text-[var(--brand-strong)]">
@@ -1852,75 +1883,52 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
                   >
                     Edit ad
                   </Link>
-                  {paymentInfo.transaction?.status === "PENDING" ? (
+                  {listing.status === "Approved unpaid" && paymentInfo.transaction?.status === "PENDING" ? (
                     <Link
                       href={`/listings/${listing.id}/checkout?transactionId=${paymentInfo.transaction.id}`}
                       className="action-primary px-3 py-2 text-center text-sm font-semibold"
                     >
-                      Continue checkout
+                      View payment request
                     </Link>
                   ) : null}
                   {listing.status === "Active" && !listing.isBoosted ? (
                     (() => {
+                      const existing = history.find(
+                        (b) =>
+                          b.listingId === listing.id &&
+                          b.status === "SCHEDULED" &&
+                          (b.transaction?.status === "SUCCEEDED" ||
+                            b.transaction?.status === "PENDING"),
+                      );
+                      if (existing)
+                        return (
+                          <Link
+                            className="block rounded-xl border border-violet-400/40 bg-violet-400/10 p-4 text-sm"
+                            href={"/boosts/" + existing.id + "/checkout"}
+                          >
+                            <strong className="block">
+                              {existing.package?.name}
+                            </strong>
+                            {existing.transaction?.status === "PENDING"
+                              ? "Resume checkout"
+                              : Date.parse(existing.startsAt) > campaignTime
+                                ? "Paid - scheduled"
+                                : "Paid - waiting for a slot"}
+                          </Link>
+                        );
                       const availablePackages = getAvailablePackages(
                         boostPackages,
                         listing,
                       );
 
                       return availablePackages.length ? (
-                        <form
-                          action={boostListingAction}
-                          className="grid gap-2"
-                        >
-                          <input
-                            type="hidden"
-                            name="listingId"
-                            value={listing.id}
-                          />
-                          <label className="grid gap-1 text-xs font-bold text-[var(--muted)]">
-                            Pay with
-                            <select
-                              name="paymentMethod"
-                              defaultValue="GATEWAY"
-                              className="surface-input rounded-md px-3 py-2 text-sm font-medium"
-                            >
-                              <option value="GATEWAY">Gateway</option>
-                              <option value="WALLET">
-                                Wallet (
-                                {formatPackagePrice(
-                                  wallet.balance,
-                                  wallet.currency,
-                                )}
-                                )
-                              </option>
-                            </select>
-                          </label>
-                          <label className="grid gap-1 text-xs font-bold text-[var(--muted)]">
-                            Boost package
-                            <select
-                              name="packageId"
-                              defaultValue={availablePackages[0]?.id}
-                              className="surface-input rounded-md px-3 py-2 text-sm font-medium"
-                            >
-                              {availablePackages.map((boostPackage) => (
-                                <option
-                                  key={boostPackage.id}
-                                  value={boostPackage.id}
-                                >
-                                  {boostPackage.name} /{" "}
-                                  {formatPackagePrice(
-                                    boostPackage.price,
-                                    boostPackage.currency,
-                                  )}{" "}
-                                  / {boostPackage.durationDays} days
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                          <button className="action-primary px-3 py-2 text-sm font-semibold">
-                            Promote ad
-                          </button>
-                        </form>
+                        <BoostPicker
+                          listingId={listing.id}
+                          title={listing.title}
+                          packages={availablePackages}
+                          balance={Number(wallet.balance)}
+                          currency={wallet.currency}
+                        />
                       ) : (
                         <div className="rounded-md border border-[var(--line)] bg-[var(--surface-strong)] px-3 py-2 text-sm font-medium text-[var(--muted)]">
                           No boost package for this category

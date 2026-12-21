@@ -263,6 +263,7 @@ export type ApiPublicSellerProfile = {
 };
 
 export type ApiListingStatus =
+  | "APPROVED_UNPAID"
   | "PENDING"
   | "ACTIVE"
   | "PAUSED"
@@ -384,6 +385,7 @@ export type ApiTransactionType =
 export type ApiBoost = {
   id: string;
   listingId?: string;
+  package?: { name: string; durationDays: number } | null;
   placement: ApiBoostPlacement;
   status: ApiBoostStatus;
   startsAt: string;
@@ -1023,6 +1025,8 @@ export type ApiBoostRevenueReport = {
     revenue: number;
     pendingRevenue: number;
     refundedRevenue: number;
+    ledgerDebits: number;
+    ledgerDifference: number;
     walletRevenue: number;
     gatewayRevenue: number;
     averageOrderValue: number;
@@ -1383,6 +1387,7 @@ export type MarketplaceListing = {
   longitude?: number | null;
   condition: string;
   status:
+    | "Approved unpaid"
     | "Pending"
     | "Active"
     | "Paused"
@@ -1460,6 +1465,7 @@ export type MarketplaceTransaction = {
   statusLabel: string;
   amountValue: number;
   amountLabel: string;
+  checkoutUrl?: string;
   provider: string | null;
   providerRef: string | null;
   createdAt: string;
@@ -1593,6 +1599,7 @@ export type AdminBooking = {
 };
 
 export type FormActionState = {
+  redirectTo?: string;
   message?: string | null;
   fieldErrors?: Record<string, string>;
   draftListingId?: string;
@@ -2050,6 +2057,8 @@ function humanizeListingStatus(
   status: ApiListingStatus,
 ): MarketplaceListing["status"] {
   switch (status) {
+    case "APPROVED_UNPAID":
+      return "Approved unpaid";
     case "PENDING":
       return "Pending";
     case "ACTIVE":
@@ -2120,7 +2129,7 @@ export function mapCategory(category: ApiCategory): MarketplaceCategory {
   const apiFields = category.schemaDefinition?.fields ?? [];
 
   const schema =
-    apiFields.length > 0
+    category.schemaDefinition?.fields != null
       ? apiFields.map((field) => {
           const fallback = presetFields.get(field.key);
 
@@ -2128,8 +2137,8 @@ export function mapCategory(category: ApiCategory): MarketplaceCategory {
             key: field.key,
             label: field.label ?? fallback?.label ?? humanizeLabel(field.key),
             type: toAttributeFieldType(field.type ?? fallback?.type),
-            options: field.options ?? fallback?.options,
-            required: field.required ?? fallback?.required ?? false,
+            options: field.options ?? undefined,
+            required: field.required ?? false,
             placeholder: field.placeholder ?? fallback?.placeholder,
           };
         })
@@ -2346,6 +2355,9 @@ export function mapTransaction(
     amountLabel: formatPrice(safeAmount, transaction.currency),
     provider: transaction.provider,
     providerRef: transaction.providerRef,
+    checkoutUrl: typeof transaction.metadata?.checkoutUrl === "string" &&
+      transaction.metadata.checkoutUrl.startsWith("https://")
+      ? transaction.metadata.checkoutUrl : undefined,
     createdAt: transaction.createdAt,
     createdLabel: formatShortDate(transaction.createdAt) ?? "Recently",
     listingTitle: transaction.listing?.title ?? null,

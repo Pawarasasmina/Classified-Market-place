@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { listingActions } from "@/lib/listing-moderation";
 import { redirect } from "next/navigation";
 import type { ReactNode } from "react";
 import {
@@ -423,7 +424,7 @@ async function ScopedAdminDashboard({
                     <td data-label="Price">{listing.priceLabel}</td>
                     <td data-label="Actions">
                       <div className="admin-row-actions">
-                        {(["ACTIVE", "REJECTED", "DELETED"] as const).map(
+                        {listingActions(listing.status).filter(action => action !== "PAUSED").map(
                           (status) => (
                             <form key={status} action={moderateListingAction}>
                               <input
@@ -1021,7 +1022,7 @@ export default async function AdminPage(props: AdminPageProps) {
                   <td data-label="Price">{listing.priceLabel}</td>
                   <td data-label="Actions">
                     <div className="admin-row-actions">
-                      {(["ACTIVE", "REJECTED", "DELETED"] as const).map(
+                      {listingActions(listing.status).filter(action => action !== "PAUSED").map(
                         (status) => (
                           <form key={status} action={moderateListingAction}>
                             <input

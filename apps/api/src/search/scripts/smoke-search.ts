@@ -7,6 +7,7 @@ import { validateEnvironment } from '../../config/environment.validation';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { AutocompleteType } from '../dto/autocomplete-query.dto';
 import { SearchModule } from '../search.module';
+import { ElasticsearchService } from '../elasticsearch.service';
 import { SearchService } from '../search.service';
 
 @Module({
@@ -26,6 +27,12 @@ async function main() {
   const app = await NestFactory.createApplicationContext(SmokeSearchCliModule);
 
   try {
+    const info = await app.get(ElasticsearchService).getInfo();
+    if (!info.version.number.startsWith('8.19.')) {
+      throw new Error(
+        'Expected Elasticsearch 8.19.x, received ' + info.version.number,
+      );
+    }
     const searchService = app.get(SearchService);
     const [health, listings, testListings, users, autocomplete] =
       await Promise.all([
@@ -40,10 +47,18 @@ async function main() {
         }),
       ]);
 
+    if (
+      autocomplete.meta.source !== 'elasticsearch' ||
+      !['green', 'yellow'].includes(health.cluster.status) ||
+      !Object.values(health.aliases).every(Boolean)
+    ) {
+      throw new Error('Cluster unavailable, alias missing or autocomplete used fallback');
+    }
     console.log('Live Elasticsearch smoke validation completed.');
     console.log(
       JSON.stringify(
         {
+          serverVersion: info.version.number,
           health: {
             status: health.status,
             elasticsearch: health.elasticsearch,

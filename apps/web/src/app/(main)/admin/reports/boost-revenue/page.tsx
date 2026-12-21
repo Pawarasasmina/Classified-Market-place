@@ -14,6 +14,7 @@ import {
 
 type BoostRevenueReportPageProps = {
   searchParams: Promise<{
+    currency?: string;
     days?: string;
     email?: string;
     message?: string;
@@ -40,11 +41,11 @@ function formatMetric(value: number) {
   return value.toLocaleString("en");
 }
 
-function formatMoney(value: number, currency = "AED") {
+function money(value: number, currency: string) {
   return new Intl.NumberFormat("en", {
     style: "currency",
     currency,
-    maximumFractionDigits: 0,
+    maximumFractionDigits: 2,
   }).format(value);
 }
 
@@ -81,12 +82,17 @@ export default async function BoostRevenueReportPage(
   }
 
   const canEmailReports = hasAdminPermission(user.role, "REPORTS_EMAIL");
+  const currency = /^[A-Z]{3}$/.test(searchParams.currency ?? "")
+    ? searchParams.currency!
+    : "AED";
+  const formatMoney = (amount: number, code = currency) => money(amount, code);
   const requestedDays = Number(searchParams.days);
   const selectedDays = dayOptions.some((days) => days === requestedDays)
     ? requestedDays
     : 30;
-  const returnTo = `/admin/reports/boost-revenue?days=${selectedDays}`;
+  const returnTo = `/admin/reports/boost-revenue?currency=${currency}&days=${selectedDays}`;
   const report = await fetchBoostRevenueReport(accessToken, {
+    currency,
     days: selectedDays,
     take: 100,
   });
@@ -115,38 +121,53 @@ export default async function BoostRevenueReportPage(
         )}`}
         actions={
           <>
-          {canEmailReports ? (
-            <AdminReportEmailForm
-              filters={{ days: selectedDays, take: 100 }}
-              message={searchParams.message}
-              reportType="boost-revenue"
-              returnTo={returnTo}
-              status={searchParams.email}
-            />
-          ) : null}
-          {dayOptions.map((days) => (
+            {canEmailReports ? (
+              <AdminReportEmailForm
+                filters={{ currency, days: selectedDays, take: 100 }}
+                message={searchParams.message}
+                reportType="boost-revenue"
+                returnTo={returnTo}
+                status={searchParams.email}
+              />
+            ) : null}
+            <form className="flex items-center gap-2">
+              <input type="hidden" name="days" value={selectedDays} />
+              <input
+                aria-label="Currency code"
+                required
+                maxLength={3}
+                pattern="[A-Z]{3}"
+                defaultValue={currency}
+                name="currency"
+                className="surface-input w-20"
+              />
+              <button className="action-secondary px-3 py-2 text-sm">
+                Apply currency
+              </button>
+            </form>
+            {dayOptions.map((days) => (
+              <Link
+                key={days}
+                href={`/admin/reports/boost-revenue?currency=${currency}&days=${days}`}
+                className={`px-4 py-2 text-sm font-semibold ${
+                  selectedDays === days ? "action-primary" : "action-secondary"
+                }`}
+              >
+                {days} days
+              </Link>
+            ))}
             <Link
-              key={days}
-              href={`/admin/reports/boost-revenue?days=${days}`}
-              className={`px-4 py-2 text-sm font-semibold ${
-                selectedDays === days ? "action-primary" : "action-secondary"
-              }`}
+              href="/admin/boosts"
+              className="action-secondary px-4 py-2 text-sm font-semibold"
             >
-              {days} days
+              Active boosts
             </Link>
-          ))}
-          <Link
-            href="/admin/boosts"
-            className="action-secondary px-4 py-2 text-sm font-semibold"
-          >
-            Active boosts
-          </Link>
-          <Link
-            href="/admin/reports"
-            className="action-secondary px-4 py-2 text-sm font-semibold"
-          >
-            Operations report
-          </Link>
+            <Link
+              href="/admin/reports"
+              className="action-secondary px-4 py-2 text-sm font-semibold"
+            >
+              Operations report
+            </Link>
           </>
         }
       />
@@ -204,6 +225,25 @@ export default async function BoostRevenueReportPage(
         ))}
       </section>
 
+      <section className="panel flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-bold">Wallet reconciliation</h2>
+          <p className="text-sm text-[var(--muted)]">
+            {formatMoney(report.commerce.ledgerDebits)} debited for successful
+            boost purchases
+          </p>
+        </div>
+        <strong
+          className="admin-status-badge"
+          data-status={
+            report.commerce.ledgerDifference === 0 ? "active" : "failed"
+          }
+        >
+          {report.commerce.ledgerDifference === 0
+            ? "Ledger balanced"
+            : "Difference " + formatMoney(report.commerce.ledgerDifference)}
+        </strong>
+      </section>
       <section className="grid gap-4 xl:grid-cols-3">
         <div className="panel grid gap-4">
           <div>
@@ -400,7 +440,9 @@ export default async function BoostRevenueReportPage(
                     </td>
                     <td data-label="Revenue">{formatMoney(listing.revenue)}</td>
                     <td data-label="Boosts">{formatMetric(listing.boosts)}</td>
-                    <td data-label="Views">{formatMetric(listing.viewCount)}</td>
+                    <td data-label="Views">
+                      {formatMetric(listing.viewCount)}
+                    </td>
                   </tr>
                 ))}
               </tbody>

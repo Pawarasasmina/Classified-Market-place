@@ -1,5 +1,7 @@
 "use client";
 
+import { attributeError, parseAttributes } from "@/lib/listing-attributes";
+
 import {
   useActionState,
   useMemo,
@@ -15,22 +17,19 @@ import {
   type MarketplaceListing,
 } from "@/lib/marketplace";
 
+import { usePhotoDraft, photoValue, maxListingImages, PhotoPreview, type DraftPhoto } from "./photo-draft";
+
 type ListingFormProps = {
+  owner: string;
   categories: MarketplaceCategory[];
   listing?: MarketplaceListing;
 };
 
-type UploadImage = {
-  id: string;
-  src: string;
-};
+
 
 const initialState: FormActionState = {
   message: null,
 };
-
-const maxListingImages = 20;
-const maxSingleImageBytes = 10 * 1024 * 1024;
 
 function moveItem<T>(items: T[], fromIndex: number, toIndex: number) {
   const nextItems = [...items];
@@ -44,16 +43,7 @@ function moveItem<T>(items: T[], fromIndex: number, toIndex: number) {
   return nextItems;
 }
 
-function readFileAsDataUrl(file: File) {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-}
-
-export function ListingForm({ categories, listing }: ListingFormProps) {
+export function ListingForm({ categories, listing, owner }: ListingFormProps) {
   const publishingDraft = listing?.status === "Draft";
   const action = listing
     ? publishingDraft
@@ -64,13 +54,19 @@ export function ListingForm({ categories, listing }: ListingFormProps) {
   const [categorySlug, setCategorySlug] = useState(
     listing?.categorySlug || categories[0]?.slug || "",
   );
-  const [images, setImages] = useState<UploadImage[]>(
-    (listing?.imageUrls ?? []).map((src, index) => ({
-      id: `${src}-${index}`,
-      src,
+  const { draft, setDraft, ready, blocked, addImages, status } = usePhotoDraft<{
+    images: DraftPhoto[]; clientDraftKey: string;
+  }>(owner, "edit:" + listing?.id + ":" + JSON.stringify(listing?.imageUrls), () => ({
+    clientDraftKey: listing?.id ?? crypto.randomUUID(),
+    images: (listing?.imageUrls ?? []).map((src, index) => ({
+      id: src + "-" + index, name: "Listing photo " + (index + 1), src,
     })),
-  );
-  const [imageMessage, setImageMessage] = useState("");
+  }), state.redirectTo);
+  const images = draft.images;
+  function setImages(change: (items: DraftPhoto[]) => DraftPhoto[]) {
+    setDraft(current => ({ ...current, images: change(current.images) }));
+  }
+  const [fieldError, setFieldError] = useState<string | null>(null);
   const [draggingImageId, setDraggingImageId] = useState<string | null>(null);
   const [isImageDropActive, setIsImageDropActive] = useState(false);
   const [location, setLocation] = useState(listing?.location ?? "");
@@ -85,43 +81,6 @@ export function ListingForm({ categories, listing }: ListingFormProps) {
       categories.find((item) => item.slug === categorySlug) ?? categories[0],
     [categories, categorySlug],
   );
-
-  async function addImages(files: File[]) {
-    if (!files.length) {
-      return;
-    }
-
-    const remaining = maxListingImages - images.length;
-
-    if (remaining <= 0) {
-      setImageMessage(
-        `Each listing can have up to ${maxListingImages} images.`,
-      );
-      return;
-    }
-
-    const accepted = files
-      .filter(
-        (file) =>
-          file.type.startsWith("image/") && file.size <= maxSingleImageBytes,
-      )
-      .slice(0, remaining);
-
-    if (accepted.length !== files.length) {
-      setImageMessage("Only image files up to 10 MB were added.");
-    } else {
-      setImageMessage("");
-    }
-
-    const nextImages = await Promise.all(
-      accepted.map(async (file, index) => ({
-        id: `${file.name}-${Date.now()}-${index}`,
-        src: await readFileAsDataUrl(file),
-      })),
-    );
-
-    setImages((current) => [...current, ...nextImages]);
-  }
 
   async function handleImages(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files ?? []);
@@ -192,8 +151,25 @@ export function ListingForm({ categories, listing }: ListingFormProps) {
     });
   }
 
+  if (!ready) return <p role="status">Restoring photos...</p>;
+
   return (
-    <form action={formAction} className="panel grid gap-6">
+    <form
+      action={formAction}
+      className="panel grid gap-6"
+      onSubmit={(event) => {
+        if (blocked) return event.preventDefault();
+        const hasChildren = category?.children?.length || categories.some(
+          (item) => item.isActive !== false && item.parentSlug === categorySlug,
+        );
+        const error =
+          !category || category.slug !== categorySlug || category.isActive === false || hasChildren
+            ? "Choose an active category with no subcategories."
+            : attributeError(category.schema, parseAttributes(new FormData(event.currentTarget)));
+        setFieldError(error);
+        if (error) event.preventDefault();
+      }}
+    >
       {listing ? (
         <input type="hidden" name="listingId" value={listing.id} />
       ) : null}
@@ -205,7 +181,7 @@ export function ListingForm({ categories, listing }: ListingFormProps) {
           key={image.id}
           type="hidden"
           name="image"
-          value={image.src}
+          value={photoValue(image)}
           readOnly
         />
       ))}
@@ -316,18 +292,27 @@ export function ListingForm({ categories, listing }: ListingFormProps) {
       {category?.schema.length ? (
         <div className="grid gap-4 border-t border-[var(--line)] pt-5 sm:grid-cols-2">
           {category.schema.map((field) => {
-            const defaultValue = listing?.attributes[field.key];
+            const defaultValue = listing?.categorySlug === categorySlug
+              ? listing.attributes[field.key]
+              : undefined;
+            const retired = field.type === "select" && defaultValue != null &&
+              !field.options?.includes(String(defaultValue));
 
             return (
-              <label key={field.key} className="space-y-2">
-                <span className="text-sm font-bold">{field.label}</span>
+              <label key={`${categorySlug}:${field.key}`} className="space-y-2">
+                <input type="hidden" name={`attributeType:${field.key}`} value={field.type} />
+                <span className="text-sm font-bold">{field.label}{field.required ? " *" : ""}</span>
                 {field.type === "select" ? (
                   <select
+                    required={field.required}
                     name={`attribute:${field.key}`}
                     defaultValue={String(defaultValue ?? "")}
                     className="surface-input w-full text-sm"
                   >
                     <option value="">Select</option>
+                    {retired ? (
+                      <option value={String(defaultValue)}>{String(defaultValue)} (no longer available)</option>
+                    ) : null}
                     {field.options?.map((option) => (
                       <option key={option} value={option}>
                         {option}
@@ -336,17 +321,21 @@ export function ListingForm({ categories, listing }: ListingFormProps) {
                   </select>
                 ) : field.type === "toggle" ? (
                   <select
+                    required={field.required}
                     name={`attribute:${field.key}`}
-                    defaultValue={defaultValue === true ? "true" : "false"}
+                    defaultValue={String(defaultValue ?? "")}
                     className="surface-input w-full text-sm"
                   >
+                    <option value="">Select</option>
                     <option value="false">No</option>
                     <option value="true">Yes</option>
                   </select>
                 ) : (
                   <input
+                    required={field.required}
                     name={`attribute:${field.key}`}
                     defaultValue={String(defaultValue ?? "")}
+                    step={field.type === "number" ? "any" : undefined}
                     type={field.type === "number" ? "number" : "text"}
                     className="surface-input w-full text-sm"
                     placeholder={field.placeholder}
@@ -363,7 +352,7 @@ export function ListingForm({ categories, listing }: ListingFormProps) {
           <div>
             <p className="text-sm font-bold">Photos</p>
             <p className="mt-1 text-sm text-[var(--muted)]">
-              Add up to 20 images. Drop files to upload, then drag photos to
+              Add up to 10 images, 5 MiB each. Drop files to upload, then drag photos to
               reorder.
             </p>
           </div>
@@ -400,7 +389,7 @@ export function ListingForm({ categories, listing }: ListingFormProps) {
           </span>
           <input
             type="file"
-            accept="image/*"
+            accept="image/png,image/jpeg,image/webp"
             multiple
             disabled={images.length >= maxListingImages}
             onChange={(event) => void handleImages(event)}
@@ -408,11 +397,7 @@ export function ListingForm({ categories, listing }: ListingFormProps) {
           />
         </label>
 
-        {imageMessage ? (
-          <p className="mt-3 text-sm text-[var(--accent-strong)]">
-            {imageMessage}
-          </p>
-        ) : null}
+        {status}
         {images.length ? (
           <div className="mt-4 grid gap-3 sm:grid-cols-3 md:grid-cols-5">
             {images.map((image, index) => (
@@ -430,9 +415,7 @@ export function ListingForm({ categories, listing }: ListingFormProps) {
                 }`}
               >
                 <div className="relative overflow-hidden rounded-md">
-                  <img
-                    src={image.src}
-                    alt=""
+                  <PhotoPreview image={image}
                     className="h-28 w-full object-cover"
                   />
                   {index === 0 ? (
@@ -484,15 +467,15 @@ export function ListingForm({ categories, listing }: ListingFormProps) {
         ) : null}
       </div>
 
-      {state.message ? (
+      {fieldError || state.message ? (
         <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
-          {state.message}
+          {fieldError || state.message}
         </p>
       ) : null}
 
       <button
         type="submit"
-        disabled={pending}
+        disabled={pending || blocked}
         className="action-primary w-fit px-5 py-3 text-sm font-bold disabled:opacity-60"
       >
         {pending

@@ -1,6 +1,8 @@
 "use client";
 
-import NextImage from "next/image";
+import { attributeError } from "@/lib/listing-attributes";
+
+import { usePhotoDraft, photoValue, maxListingImages, PhotoPreview, type DraftPhoto } from "./photo-draft";
 import {
   useActionState,
   useEffect,
@@ -21,17 +23,11 @@ import {
   type MarketplaceCategory,
 } from "@/lib/marketplace";
 
-type UploadedImage = {
-  id: string;
-  name: string;
-  dataUrl: string;
-  sizeLabel: string;
-  byteSize: number;
-};
 
 type DraftState = {
   clientDraftKey: string;
   draftListingId?: string;
+  savedFingerprint?: string;
   categorySlug: string;
   title: string;
   description: string;
@@ -40,7 +36,8 @@ type DraftState = {
   latitude: number | null;
   longitude: number | null;
   attributes: Record<string, string | boolean>;
-  images: UploadedImage[];
+  images: DraftPhoto[];
+  stepIndex?: number;
 };
 
 type CategoryNode = MarketplaceCategory & {
@@ -68,10 +65,6 @@ const stepDescriptions: Record<StepKey, string> = {
   price: "Set a clear price and location so buyers can assess the offer quickly.",
   review: "Check the final listing snapshot before sending it for approval.",
 };
-
-const draftStorageKey = "classified-marketplace-sell-wizard-draft";
-const maxListingImages = 20;
-const maxSingleImageBytes = 10 * 1024 * 1024;
 
 function createDraftKey() {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -185,84 +178,6 @@ function buildInitialDraft(categories: MarketplaceCategory[]): DraftState {
   };
 }
 
-function formatBytes(bytes: number) {
-  if (bytes < 1024) {
-    return `${bytes} B`;
-  }
-
-  if (bytes < 1024 * 1024) {
-    return `${(bytes / 1024).toFixed(1)} KB`;
-  }
-
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function fileToDataUrl(file: File) {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-}
-
-function loadImage(dataUrl: string) {
-  return new Promise<HTMLImageElement>((resolve, reject) => {
-    const image = new Image();
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error("Could not load image."));
-    image.src = dataUrl;
-  });
-}
-
-function scaleDimensions(width: number, height: number, maxDimension: number) {
-  if (width <= maxDimension && height <= maxDimension) {
-    return { width, height };
-  }
-
-  const scale = Math.min(maxDimension / width, maxDimension / height);
-
-  return {
-    width: Math.round(width * scale),
-    height: Math.round(height * scale),
-  };
-}
-
-async function prepareUploadedImage(file: File, index: number) {
-  const originalDataUrl = await fileToDataUrl(file);
-  const source = await loadImage(originalDataUrl);
-  const dimensions = scaleDimensions(source.width, source.height, 1600);
-  const canvas = document.createElement("canvas");
-  canvas.width = dimensions.width;
-  canvas.height = dimensions.height;
-
-  const context = canvas.getContext("2d");
-
-  if (!context) {
-    return {
-      id: `${file.name}-${Date.now()}-${index}`,
-      name: file.name,
-      dataUrl: originalDataUrl,
-      sizeLabel: formatBytes(file.size),
-      byteSize: file.size,
-    } satisfies UploadedImage;
-  }
-
-  context.drawImage(source, 0, 0, dimensions.width, dimensions.height);
-
-  const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
-  const base64 = dataUrl.split(",")[1] ?? "";
-  const byteSize = Math.floor((base64.length * 3) / 4);
-
-  return {
-    id: `${file.name}-${Date.now()}-${index}`,
-    name: file.name,
-    dataUrl,
-    sizeLabel: formatBytes(byteSize),
-    byteSize,
-  } satisfies UploadedImage;
-}
-
 function hasDraftContent(draft: DraftState) {
   return Boolean(
     draft.title.trim() ||
@@ -279,7 +194,6 @@ function hasDraftContent(draft: DraftState) {
 function buildDraftFingerprint(draft: DraftState) {
   return JSON.stringify({
     clientDraftKey: draft.clientDraftKey,
-    draftListingId: draft.draftListingId ?? "",
     categorySlug: draft.categorySlug,
     title: draft.title,
     description: draft.description,
@@ -292,7 +206,7 @@ function buildDraftFingerprint(draft: DraftState) {
     ),
     images: draft.images.map((image) => ({
       id: image.id,
-      dataUrl: image.dataUrl,
+      assetId: image.assetId,
     })),
   });
 }
@@ -309,7 +223,7 @@ function moveItem<T>(items: T[], fromIndex: number, toIndex: number) {
   return nextItems;
 }
 
-function HiddenListingInputs({ draft }: { draft: DraftState }) {
+function HiddenListingInputs({ draft, fields }: { draft: DraftState; fields: AttributeField[] }) {
   return (
     <>
       <input type="hidden" name="clientDraftKey" value={draft.clientDraftKey} />
@@ -322,16 +236,14 @@ function HiddenListingInputs({ draft }: { draft: DraftState }) {
       <input type="hidden" name="location" value={draft.location} />
       <input type="hidden" name="latitude" value={draft.latitude ?? ""} />
       <input type="hidden" name="longitude" value={draft.longitude ?? ""} />
-      {Object.entries(draft.attributes).map(([key, value]) => (
-        <input
-          key={key}
-          type="hidden"
-          name={`attribute:${key}`}
-          value={String(value)}
-        />
+      {fields.map(({ key, type }) => (
+        <span hidden key={key}>
+          <input type="hidden" name={`attributeType:${key}`} value={type} />
+          <input type="hidden" name={`attribute:${key}`} value={String(draft.attributes[key] ?? "")} />
+        </span>
       ))}
       {draft.images.map((image) => (
-        <input key={image.id} type="hidden" name="image" value={image.dataUrl} />
+        <input key={image.id} type="hidden" name="image" value={photoValue(image)} />
       ))}
     </>
   );
@@ -352,7 +264,7 @@ function hasSelectedListingLocation(draft: DraftState) {
   );
 }
 
-export function SellWizard({ categories }: { categories: MarketplaceCategory[] }) {
+export function SellWizard({ categories, owner }: { categories: MarketplaceCategory[]; owner: string }) {
   const [publishState, publishAction, publishPending] = useActionState(
     createListingAction,
     initialState
@@ -362,15 +274,15 @@ export function SellWizard({ categories }: { categories: MarketplaceCategory[] }
     initialState
   );
   const draftFormRef = useRef<HTMLFormElement>(null);
-  const [stepIndex, setStepIndex] = useState(0);
-  const [draft, setDraft] = useState<DraftState>(() => buildInitialDraft(categories));
-  const [photoMessage, setPhotoMessage] = useState<string | null>(null);
+  const { draft, setDraft, ready, blocked: isPreparingImages, addImages: addImageFiles, status, startNew } =
+    usePhotoDraft<DraftState>(owner, "sell", () => buildInitialDraft(categories), publishState.redirectTo);
+  const stepIndex = draft.stepIndex ?? 0;
+  const setStepIndex = (index: number) => updateDraft({ stepIndex: index });
+  const submittedFingerprint = useRef("");
   const [stepMessage, setStepMessage] = useState<string | null>(null);
   const [draggingImageId, setDraggingImageId] = useState<string | null>(null);
-  const [isPreparingImages, setIsPreparingImages] = useState(false);
   const [isPhotoDropActive, setIsPhotoDropActive] = useState(false);
   const [categoryBrowsePath, setCategoryBrowsePath] = useState<string[]>([]);
-  const lastSavedFingerprintRef = useRef<string>("");
 
   const categoryTree = useMemo(() => buildCategoryTree(categories), [categories]);
   const category =
@@ -399,9 +311,13 @@ export function SellWizard({ categories }: { categories: MarketplaceCategory[] }
     : "No category selected";
   const selectedCategoryChildCount =
     selectedCategoryNode?.nestedChildren.length ?? category?.children?.length ?? 0;
-  const categoryCanList = Boolean(category && selectedCategoryChildCount === 0);
+  const categoryCanList = Boolean(
+    category &&
+      category.slug === draft.categorySlug &&
+      category.isActive !== false &&
+      selectedCategoryChildCount === 0,
+  );
   const step = steps[stepIndex];
-  const currentStepNumber = stepIndex + 1;
   const completedChecks = [
     Boolean(categoryCanList),
     Boolean(draft.title.trim() && draft.description.trim().length >= 10),
@@ -424,21 +340,10 @@ export function SellWizard({ categories }: { categories: MarketplaceCategory[] }
   );
 
   useEffect(() => {
-    try {
-      window.localStorage.removeItem(draftStorageKey);
-    } catch {
-      // Ignore browser storage cleanup issues and keep the wizard usable.
-    }
-  }, []);
-
-  useEffect(() => {
-    if (
-      draftState.message === "Draft saved." &&
-      draftFingerprint !== lastSavedFingerprintRef.current
-    ) {
-      lastSavedFingerprintRef.current = draftFingerprint;
-    }
-  }, [draftFingerprint, draftState.message]);
+    if (!draftState.savedAt || !draftState.draftListingId) return;
+    const savedFingerprint = submittedFingerprint.current;
+    setDraft(current => ({ ...current, draftListingId: draftState.draftListingId, savedFingerprint }));
+  }, [draftState.savedAt, draftState.draftListingId, setDraft]);
 
   useEffect(() => {
     const handle = window.setInterval(() => {
@@ -446,8 +351,8 @@ export function SellWizard({ categories }: { categories: MarketplaceCategory[] }
         publishPending ||
         draftPending ||
         isPreparingImages ||
-        !hasDraftContent(effectiveDraft) ||
-        draftFingerprint === lastSavedFingerprintRef.current
+        (!effectiveDraft.draftListingId && !hasDraftContent(effectiveDraft)) ||
+        draftFingerprint === effectiveDraft.savedFingerprint
       ) {
         return;
       }
@@ -507,20 +412,18 @@ export function SellWizard({ categories }: { categories: MarketplaceCategory[] }
 
     if (field.type === "toggle") {
       return (
-        <button
-          type="button"
-          onClick={() =>
-            updateAttribute(field.key, !(draft.attributes[field.key] === true))
-          }
-          className={`flex items-center justify-between rounded-md border px-4 py-3 text-sm font-bold ${
-            draft.attributes[field.key] === true
-              ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand-strong)]"
-              : "border-[var(--line)] text-[var(--muted)]"
-          }`}
+        <select
+          value={String(draft.attributes[field.key] ?? "")}
+          onChange={(event) => {
+            const value = event.target.value;
+            updateAttribute(field.key, value === "" ? "" : value === "true");
+          }}
+          className="surface-input sell-wizard-form-control w-full text-sm"
         >
-          <span>{field.label}</span>
-          <span>{draft.attributes[field.key] === true ? "Yes" : "No"}</span>
-        </button>
+          <option value="">Select {field.label}</option>
+          <option value="true">Yes</option>
+          <option value="false">No</option>
+        </select>
       );
     }
 
@@ -529,6 +432,7 @@ export function SellWizard({ categories }: { categories: MarketplaceCategory[] }
         value={String(draft.attributes[field.key] ?? "")}
         onChange={(event) => updateAttribute(field.key, event.target.value)}
         className="surface-input sell-wizard-form-control w-full text-sm"
+        step={field.type === "number" ? "any" : undefined}
         type={field.type === "number" ? "number" : "text"}
       />
     );
@@ -536,7 +440,7 @@ export function SellWizard({ categories }: { categories: MarketplaceCategory[] }
 
   function validateStep(targetStep = stepIndex) {
     if (targetStep === 0 && !categoryCanList) {
-      return "Choose a final category or a category with listing fields.";
+      return "Choose an active category with no subcategories.";
     }
 
     if (targetStep === 1) {
@@ -548,13 +452,7 @@ export function SellWizard({ categories }: { categories: MarketplaceCategory[] }
         return "Add a short but useful description.";
       }
 
-      const missingRequiredField = category?.schema.find(
-        (field) => field.required && !String(draft.attributes[field.key] ?? "").trim()
-      );
-
-      if (missingRequiredField) {
-        return `${missingRequiredField.label} is required for this category.`;
-      }
+      return attributeError(category?.schema ?? [], draft.attributes);
     }
 
     if (targetStep === 3) {
@@ -588,72 +486,6 @@ export function SellWizard({ categories }: { categories: MarketplaceCategory[] }
 
     setStepMessage(null);
     setStepIndex(nextStepIndex);
-  }
-
-  async function addImageFiles(selectedFiles: File[]) {
-    if (!selectedFiles.length) {
-      return;
-    }
-
-    const remainingSlots = maxListingImages - draft.images.length;
-
-    if (remainingSlots <= 0) {
-      setPhotoMessage(`You can upload up to ${maxListingImages} photos.`);
-      return;
-    }
-
-    const imageFiles = selectedFiles.filter((file) => file.type.startsWith("image/"));
-    const oversizedOriginal = imageFiles.find((file) => file.size > maxSingleImageBytes);
-
-    if (oversizedOriginal) {
-      setPhotoMessage(`${oversizedOriginal.name} is larger than 10MB.`);
-      return;
-    }
-
-    const acceptedFiles = imageFiles.slice(0, remainingSlots);
-
-    if (!acceptedFiles.length) {
-      setPhotoMessage("Choose image files in JPG, PNG, or WEBP format.");
-      return;
-    }
-
-    if (acceptedFiles.length < selectedFiles.length) {
-      setPhotoMessage(
-        `Only ${remainingSlots} more photo slot${remainingSlots === 1 ? " is" : "s are"} available.`
-      );
-    } else {
-      setPhotoMessage(null);
-    }
-
-    setIsPreparingImages(true);
-
-    try {
-      const startingIndex = draft.images.length;
-      const preparedImages = await Promise.all(
-        acceptedFiles.map((file, index) =>
-          prepareUploadedImage(file, startingIndex + index)
-        )
-      );
-      const oversizedPrepared = preparedImages.find(
-        (image) => image.byteSize > maxSingleImageBytes
-      );
-
-      if (oversizedPrepared) {
-        setPhotoMessage(
-          `${oversizedPrepared.name} is still larger than 10MB after preparation.`
-        );
-        return;
-      }
-
-      setDraft((current) => ({
-        ...current,
-        images: [...current.images, ...preparedImages],
-      }));
-    } catch {
-      setPhotoMessage("We could not prepare those photos. Try different files.");
-    } finally {
-      setIsPreparingImages(false);
-    }
   }
 
   async function handleImageSelection(event: ChangeEvent<HTMLInputElement>) {
@@ -749,22 +581,40 @@ export function SellWizard({ categories }: { categories: MarketplaceCategory[] }
     );
   }
 
+  if (!ready) return <p role="status">Restoring draft...</p>;
+
   return (
     <>
       <form
         id="listing-draft-form"
         ref={draftFormRef}
         action={draftAction}
+        onSubmit={(event) => {
+          if (draftPending || publishPending || isPreparingImages) event.preventDefault();
+          else submittedFingerprint.current = draftFingerprint;
+        }}
         className="hidden"
       >
-        <HiddenListingInputs draft={effectiveDraft} />
+        <HiddenListingInputs draft={effectiveDraft} fields={category?.schema ?? []} />
       </form>
 
       <form
         action={publishAction}
+        onSubmit={(event) => {
+          if (isPreparingImages || draftPending) return event.preventDefault();
+          for (let index = 0; index < steps.length; index += 1) {
+            const error = validateStep(index);
+            if (error) {
+              event.preventDefault();
+              setStepIndex(index);
+              setStepMessage(error);
+              return;
+            }
+          }
+        }}
         className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.7fr)_22rem]"
       >
-        <HiddenListingInputs draft={effectiveDraft} />
+        <HiddenListingInputs draft={effectiveDraft} fields={category?.schema ?? []} />
 
         <section className="panel sell-wizard-shell grid h-fit gap-4 self-start">
           {stepMessage ? (
@@ -975,13 +825,13 @@ export function SellWizard({ categories }: { categories: MarketplaceCategory[] }
               >
                 <span className="sell-wizard-photo-dropzone-title">
                   {isPreparingImages
-                    ? "Preparing photos..."
+                    ? "Uploading photos..."
                     : isPhotoDropActive
                       ? "Drop photos to add them"
                       : "Drag photos here"}
                 </span>
                 <span className="text-sm text-[var(--muted)]">
-                  JPG, PNG, or WEBP. Up to 20 photos, 10MB each.
+                  JPG, PNG, or WEBP. Up to 10 photos, 5 MiB each.
                 </span>
                 <span className="sell-wizard-photo-dropzone-button">Browse files</span>
                 <input
@@ -1011,14 +861,7 @@ export function SellWizard({ categories }: { categories: MarketplaceCategory[] }
                       }`}
                     >
                       <div className="relative h-36 overflow-hidden rounded-md bg-[var(--surface-strong)]">
-                        <NextImage
-                          src={image.dataUrl}
-                          alt={image.name}
-                          fill
-                          unoptimized
-                          sizes="(max-width: 1024px) 50vw, 25vw"
-                          className="object-cover"
-                        />
+                        <PhotoPreview image={image} className="h-full w-full object-cover" />
                         {index === 0 ? (
                           <span className="absolute left-2 top-2 rounded-md bg-[var(--brand)] px-2 py-1 text-xs font-black text-white">
                             Cover
@@ -1074,11 +917,7 @@ export function SellWizard({ categories }: { categories: MarketplaceCategory[] }
                 </div>
               )}
 
-              {photoMessage ? (
-                <p className="rounded-md border border-[var(--line)] bg-[var(--surface-strong)] px-4 py-3 text-sm text-[var(--muted)]">
-                  {photoMessage}
-                </p>
-              ) : null}
+              {status}
 
             </div>
           ) : null}
@@ -1157,14 +996,7 @@ export function SellWizard({ categories }: { categories: MarketplaceCategory[] }
                       key={image.id}
                       className="relative h-28 overflow-hidden rounded-md bg-[var(--surface-strong)]"
                     >
-                      <NextImage
-                        src={image.dataUrl}
-                        alt={image.name}
-                        fill
-                        unoptimized
-                        sizes="25vw"
-                        className="object-cover"
-                      />
+                      <PhotoPreview image={image} className="h-full w-full object-cover" />
                       {index === 0 ? (
                         <span className="absolute left-2 top-2 rounded-md bg-[var(--brand)] px-2 py-1 text-xs font-black text-white">
                           Cover
@@ -1268,7 +1100,19 @@ export function SellWizard({ categories }: { categories: MarketplaceCategory[] }
                 </strong>
               </div>
             </div>
-            {draftState.message ? (
+            {step.key !== "photos" ? status : null}
+            <button type="submit" form="listing-draft-form"
+              disabled={draftPending || publishPending || isPreparingImages || (!draft.draftListingId && !hasDraftContent(draft))}
+              className="rounded-md border border-[var(--line)] px-3 py-2 text-sm font-bold disabled:opacity-50">
+              {draftPending ? "Saving..." : "Save draft"}
+            </button>
+            {draft.draftListingId && draft.savedFingerprint === draftFingerprint ? (
+              <button type="button" disabled={draftPending || publishPending || isPreparingImages}
+                className="text-sm font-bold underline" onClick={startNew}>
+                Keep saved draft and start a new listing
+              </button>
+            ) : null}
+            {draftState.message && (!draftState.savedAt || draft.savedFingerprint === draftFingerprint) ? (
               <p className="text-sm font-semibold text-[var(--brand-strong)]">
                 {draftState.message}
               </p>

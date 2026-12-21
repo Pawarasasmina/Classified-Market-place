@@ -2582,7 +2582,7 @@ html[data-color-profile="dark"] .listing-photos-header h1 {
 .home-classified-hero {
   min-height: 16rem;
   border-radius: 0.5rem;
-  overflow: hidden;
+  overflow: visible;
   background:
     linear-gradient(135deg, rgba(84, 50, 213, 0.42), rgba(9, 9, 15, 0.42)),
     linear-gradient(180deg, rgba(10, 22, 41, 0.08), rgba(10, 22, 41, 0.28)),

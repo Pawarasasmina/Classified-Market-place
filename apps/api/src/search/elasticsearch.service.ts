@@ -1,15 +1,4 @@
-import type { Client } from '@elastic/elasticsearch';
-import type {
-  BulkOperationContainer,
-  BulkResponse,
-  ClusterHealthResponse,
-  DeleteResponse,
-  HealthStatus,
-  IndexResponse,
-  InfoResponse,
-  SearchRequest,
-  SearchResponse,
-} from '@elastic/elasticsearch/lib/api/types';
+import type { Client, estypes } from '@elastic/elasticsearch';
 import {
   Inject,
   Injectable,
@@ -63,7 +52,7 @@ export class ElasticsearchService {
     return this.ping();
   }
 
-  async getClusterHealth(): Promise<ClusterHealthResponse> {
+  async getClusterHealth(): Promise<estypes.ClusterHealthResponse> {
     try {
       return await this.client.cluster.health();
     } catch (error) {
@@ -96,7 +85,7 @@ export class ElasticsearchService {
     }
   }
 
-  async getInfo(): Promise<InfoResponse> {
+  async getInfo(): Promise<estypes.InfoResponse> {
     try {
       return await this.client.info();
     } catch (error) {
@@ -105,10 +94,14 @@ export class ElasticsearchService {
   }
 
   async search<TDocument = unknown>(
-    params: SearchRequest,
-  ): Promise<SearchResponse<TDocument>> {
+    params: estypes.SearchRequest,
+    requestTimeout?: number,
+  ): Promise<estypes.SearchResponse<TDocument>> {
     try {
-      return await this.client.search<TDocument>(params);
+      return await this.client.search<TDocument>(
+        params,
+        requestTimeout ? { requestTimeout } : {},
+      );
     } catch (error) {
       this.handleElasticsearchError(error, 'execute search request');
     }
@@ -116,30 +109,50 @@ export class ElasticsearchService {
 
   async indexDocument<TDocument = unknown>(
     params: IndexDocumentParams<TDocument>,
-  ): Promise<IndexResponse> {
+  ): Promise<estypes.IndexResponse> {
     try {
       return await this.client.index<TDocument>({
         index: params.index,
         id: params.id,
         document: params.document,
+        require_alias: params.index.endsWith('_current'),
+        refresh: params.index.endsWith('_current') ? 'wait_for' : false,
       });
     } catch (error) {
       this.handleElasticsearchError(error, 'index document');
     }
   }
 
-  async deleteDocument(params: DeleteDocumentParams): Promise<DeleteResponse> {
+  async deleteDocument(
+    params: DeleteDocumentParams,
+  ): Promise<estypes.DeleteResponse> {
     try {
       return await this.client.delete({
         index: params.index,
         id: params.id,
+        refresh: 'wait_for',
       });
     } catch (error) {
       this.handleElasticsearchError(error, 'delete document');
     }
   }
 
-  async bulk(operations: BulkOperationContainer[]): Promise<BulkResponse> {
+  async backfill(index: string, documents: { id: string }[]) {
+    if (!documents.length) return;
+    const alias = index.endsWith('_current');
+    const response = await this.client.bulk({
+      index,
+      require_alias: alias,
+      refresh: alias ? 'wait_for' : false,
+      operations: documents.flatMap((doc) => [{ index: { _id: doc.id } }, doc]),
+    });
+    if (response.errors)
+      throw new Error('Elasticsearch rejected documents for ' + index);
+  }
+
+  async bulk(
+    operations: estypes.BulkOperationContainer[],
+  ): Promise<estypes.BulkResponse> {
     try {
       return await this.client.bulk({
         operations,
@@ -195,7 +208,7 @@ export class ElasticsearchService {
     );
   }
 
-  private normalizeHealthStatus(status: HealthStatus | undefined) {
+  private normalizeHealthStatus(status: estypes.HealthStatus | undefined) {
     const normalized = typeof status === 'string' ? status.toLowerCase() : '';
 
     if (

@@ -1,3 +1,4 @@
+import { MarketplaceSearch } from './marketplace-search';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { elasticsearchClientProvider } from './elasticsearch.client';
@@ -13,6 +14,7 @@ import { SearchService } from './search.service';
   imports: [ConfigModule],
   controllers: [SearchController],
   providers: [
+    MarketplaceSearch,
     SearchService,
     ElasticsearchService,
     ListingsIndexer,
@@ -22,6 +24,7 @@ import { SearchService } from './search.service';
     elasticsearchClientProvider,
   ],
   exports: [
+    MarketplaceSearch,
     SearchService,
     ElasticsearchService,
     ListingsIndexer,

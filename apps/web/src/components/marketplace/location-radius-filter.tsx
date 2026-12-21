@@ -33,7 +33,7 @@ type SearchMatch = {
   label: string;
 };
 
-const radiusOptions = [1, 2, 5, 10, 15, 20, 40, 60, 100, 250];
+const radiusOptions = [1, 2, 5, 10, 15, 20, 40, 60, 100, 250, 500];
 const minRadius = radiusOptions[0];
 const maxRadius = radiusOptions[radiusOptions.length - 1];
 
@@ -138,6 +138,9 @@ export function LocationRadiusFilter({
   const canUseInteractiveMap = Boolean(googleMapsApiKey);
   const [open, setOpen] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [gpsError, setGpsError] = useState<string | null>(null);
+  const selectionVersion = useRef(0);
+  const showPin = useRef<((lat: number, lng: number) => void) | null>(null);
   const [searchAddress, setSearchAddress] = useState(value.location);
   const [draftLocation, setDraftLocation] = useState(value.location);
   const [draftLatitude, setDraftLatitude] = useState<number | null>(
@@ -172,6 +175,8 @@ export function LocationRadiusFilter({
   }, [draftRadius]);
 
   useEffect(() => {
+    selectionVersion.current++;
+    setGpsError(null);
     if (!open) {
       markerRef.current?.setMap?.(null);
       circleRef.current?.setMap?.(null);
@@ -187,7 +192,7 @@ export function LocationRadiusFilter({
     setDraftLongitude(value.longitude);
     setDraftRadius(value.radiusKilometers ?? 15);
     setStatusMessage(null);
-  }, [open, value]);
+  }, [open, value.location, value.latitude, value.longitude, value.radiusKilometers]);
 
   useEffect(() => {
     if (!open) {
@@ -224,7 +229,7 @@ export function LocationRadiusFilter({
             }> = [],
             status: string,
           ) => {
-            const match = results[0];
+            const match = results?.[0];
             const point = match?.geometry?.location;
 
             if (status !== "OK" || !match || !point) {
@@ -270,7 +275,7 @@ export function LocationRadiusFilter({
             }> = [],
             status: string,
           ) => {
-            const refinedLocation = formatCompactGeocodeLabel(results[0]);
+            const refinedLocation = formatCompactGeocodeLabel(results?.[0]);
             resolve(status === "OK" ? refinedLocation : "");
           },
         );
@@ -290,6 +295,7 @@ export function LocationRadiusFilter({
     }
 
     let cancelled = false;
+    const initialVersion = selectionVersion.current;
     const initialLatitude = value.latitude;
     const initialLongitude = value.longitude;
     const initialLocation = value.location.trim();
@@ -343,6 +349,8 @@ export function LocationRadiusFilter({
             return;
           }
 
+          const version = ++selectionVersion.current;
+          setGpsError(null);
           setDraftLatitude(nextLat);
           setDraftLongitude(nextLng);
           updateCircle(map, nextLat, nextLng, draftRadiusRef.current);
@@ -350,7 +358,7 @@ export function LocationRadiusFilter({
 
           void resolveReverseGeocode(nextLat, nextLng)
             .then((refinedLocation) => {
-              if (cancelled) {
+              if (cancelled || version !== selectionVersion.current) {
                 return;
               }
 
@@ -426,6 +434,8 @@ export function LocationRadiusFilter({
               return;
             }
 
+            const version = ++selectionVersion.current;
+            setGpsError(null);
             setDraftLatitude(nextLat);
             setDraftLongitude(nextLng);
             updateMarker(mapRef.current, nextLat, nextLng, false);
@@ -433,7 +443,7 @@ export function LocationRadiusFilter({
 
             void resolveReverseGeocode(nextLat, nextLng)
               .then((refinedLocation) => {
-                if (cancelled) {
+                if (cancelled || version !== selectionVersion.current) {
                   return;
                 }
 
@@ -459,6 +469,8 @@ export function LocationRadiusFilter({
           );
         }
 
+        showPin.current = (lat, lng) => updateMarker(mapRef.current, lat, lng);
+        if (initialVersion !== selectionVersion.current) return;
         if (initialLatitude != null && initialLongitude != null) {
           updateMarker(mapRef.current, initialLatitude, initialLongitude);
 
@@ -467,7 +479,7 @@ export function LocationRadiusFilter({
 
             void resolveReverseGeocode(initialLatitude, initialLongitude)
               .then((refinedLocation) => {
-                if (cancelled || !refinedLocation) {
+                if (cancelled || initialVersion !== selectionVersion.current || !refinedLocation) {
                   return;
                 }
 
@@ -493,12 +505,12 @@ export function LocationRadiusFilter({
           return;
         }
 
-        if (draftLocation.trim()) {
+        if (initialLocation) {
           setStatusMessage("Searching location...");
 
           void resolveAddressSearch(initialLocation)
             .then((match) => {
-              if (cancelled) {
+              if (cancelled || initialVersion !== selectionVersion.current) {
                 return;
               }
 
@@ -539,6 +551,7 @@ export function LocationRadiusFilter({
 
     return () => {
       cancelled = true;
+      showPin.current = null;
       markerRef.current?.setMap?.(null);
       circleRef.current?.setMap?.(null);
     };
@@ -562,7 +575,11 @@ export function LocationRadiusFilter({
       return;
     }
 
-    circleRef.current.setCenter({ lat: draftLatitude, lng: draftLongitude });
+    const center = { lat: draftLatitude, lng: draftLongitude };
+    markerRef.current?.setPosition(center);
+    markerRef.current?.setVisible(true);
+    circleRef.current.setMap(mapRef.current);
+    circleRef.current.setCenter(center);
     circleRef.current.setRadius(draftRadius * 1000);
   }, [draftLatitude, draftLongitude, draftRadius, open]);
 
@@ -576,10 +593,13 @@ export function LocationRadiusFilter({
       return;
     }
 
+    const version = ++selectionVersion.current;
+    setGpsError(null);
     setStatusMessage("Searching location...");
 
     void resolveAddressSearch(trimmed)
       .then((match) => {
+        if (version !== selectionVersion.current) return;
         if (!match) {
           setStatusMessage("Location not found. Try a more specific search.");
           return;
@@ -590,10 +610,7 @@ export function LocationRadiusFilter({
         setDraftLocation(match.label);
         setSearchAddress(match.label);
 
-        if (mapRef.current) {
-          mapRef.current.panTo({ lat: match.latitude, lng: match.longitude });
-          mapRef.current.setZoom(12);
-        }
+        showPin.current?.(match.latitude, match.longitude);
 
         setStatusMessage(
           "Location found. Drag the pin or change the radius to fine-tune it.",
@@ -605,8 +622,10 @@ export function LocationRadiusFilter({
   }
 
   function handleUseCurrentLocation() {
+    const version = ++selectionVersion.current;
+    setGpsError(null);
     if (typeof navigator === "undefined" || !navigator.geolocation) {
-      setStatusMessage("Current location is not available in this browser.");
+      setGpsError("Location is unavailable. Enter a town or city and select Apply.");
       return;
     }
 
@@ -614,6 +633,7 @@ export function LocationRadiusFilter({
 
     navigator.geolocation.getCurrentPosition(
       (position) => {
+        if (version !== selectionVersion.current) return;
         const nextLatitude = position.coords.latitude;
         const nextLongitude = position.coords.longitude;
 
@@ -621,13 +641,13 @@ export function LocationRadiusFilter({
         setDraftLongitude(nextLongitude);
         setStatusMessage("Current location loaded. Refining the address now.");
 
-        if (mapRef.current) {
-          mapRef.current.panTo({ lat: nextLatitude, lng: nextLongitude });
-          mapRef.current.setZoom(12);
-        }
+        setDraftLocation("");
+        setSearchAddress("");
+        showPin.current?.(nextLatitude, nextLongitude);
 
         void resolveReverseGeocode(nextLatitude, nextLongitude)
           .then((refinedLocation) => {
+            if (version !== selectionVersion.current) return;
             if (refinedLocation) {
               setDraftLocation(refinedLocation);
               setSearchAddress(refinedLocation);
@@ -647,8 +667,14 @@ export function LocationRadiusFilter({
             );
           });
       },
-      () => {
-        setStatusMessage("Could not access your current location.");
+      (error) => {
+        if (version !== selectionVersion.current) return;
+        setStatusMessage(null);
+        setGpsError(
+          error.code === 1
+            ? "Location permission denied. Enter a town or city and select Apply."
+            : "Could not get your location. Enter a town or city and select Apply.",
+        );
       },
       { enableHighAccuracy: true, timeout: 12000 },
     );
@@ -662,6 +688,7 @@ export function LocationRadiusFilter({
         formatDisplayLocation({
           latitude: draftLatitude,
           longitude: draftLongitude,
+          fallbackLabel: draftLatitude != null && draftLongitude != null ? "Pinned map location" : "",
         }),
       latitude: draftLatitude,
       longitude: draftLongitude,
@@ -672,6 +699,8 @@ export function LocationRadiusFilter({
   }
 
   function handleClear() {
+    selectionVersion.current++;
+    setGpsError(null);
     setSearchAddress("");
     setDraftLocation("");
     setDraftLatitude(null);
@@ -736,7 +765,17 @@ export function LocationRadiusFilter({
                       <MapPinIcon className="h-5 w-5 text-[var(--muted)]" />
                       <input
                         value={searchAddress}
-                        onChange={(event) => setSearchAddress(event.target.value)}
+                        onChange={(event) => {
+                          selectionVersion.current++;
+                          setGpsError(null);
+                          setStatusMessage(null);
+                          setSearchAddress(event.target.value);
+                          setDraftLocation("");
+                          setDraftLatitude(null);
+                          setDraftLongitude(null);
+                          markerRef.current?.setVisible?.(false);
+                          circleRef.current?.setMap?.(null);
+                        }}
                         placeholder="Search location"
                         className="w-full border-0 bg-transparent text-base text-[var(--foreground)] outline-none placeholder:text-[var(--muted)]"
                       />
@@ -758,6 +797,7 @@ export function LocationRadiusFilter({
                     Use my location
                   </button>
                 </div>
+                {gpsError ? <p role="alert" className="text-sm">{gpsError}</p> : null}
               </form>
 
               <div className="grid gap-3 rounded-[1.25rem] border border-[var(--line)] bg-[var(--surface-strong)] px-4 py-4 shadow-[0_12px_30px_rgba(15,23,42,0.06)]">
@@ -827,7 +867,7 @@ export function LocationRadiusFilter({
                     className="h-[21rem] w-full bg-[linear-gradient(135deg,#203442,#0c4a6e)] sm:h-[24rem]"
                   />
                   <div className="grid gap-2 border-t border-[var(--line)] bg-[var(--surface-strong)] px-4 py-3 text-sm text-[var(--muted)]">
-                    {statusMessage ? <p>{statusMessage}</p> : null}
+                    {statusMessage ? <p role="status">{statusMessage}</p> : null}
                     {!googleMapsApiKey ? (
                       <p>
                         Google Maps preview is off, so this picker is using the text
@@ -850,7 +890,7 @@ export function LocationRadiusFilter({
                         map preview here.
                       </p>
                       {statusMessage ? (
-                        <p className="mt-3 text-sm text-[var(--muted)]">
+                        <p role="status" className="mt-3 text-sm text-[var(--muted)]">
                           {statusMessage}
                         </p>
                       ) : null}

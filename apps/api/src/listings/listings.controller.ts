@@ -7,10 +7,12 @@ import {
   Patch,
   Post,
   Query,
+  Res,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -43,8 +45,13 @@ export class ListingsController {
   ) {}
 
   @Get()
-  findAll(@Query() query: QueryListingsDto) {
-    return this.listingsService.findAll(query);
+  findAll(
+    @Query() query: QueryListingsDto,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    return this.listingsService.findAll(query, false, (source) =>
+      response.setHeader('X-Search-Source', source),
+    );
   }
 
   @Get('admin/all')

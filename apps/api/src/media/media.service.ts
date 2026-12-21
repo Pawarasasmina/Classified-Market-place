@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import type { MediaAsset, Prisma } from '@prisma/client';
+import { createHash } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { IMAGE_STORAGE_ADAPTER } from './image-storage.adapter';
 import type { ImageStorageAdapter } from './image-storage.adapter';
@@ -120,6 +121,7 @@ export class MediaService {
     actor: string | MediaUploadActor,
     file: UploadedImageFile | undefined,
     listingId?: string,
+    uploadKey?: string,
   ) {
     if (!file?.buffer || !file.mimetype) {
       throw new BadRequestException('Choose an image file to upload');
@@ -135,7 +137,37 @@ export class MediaService {
       );
     }
 
-    return this.createListingImageAsset(userId, {
+    // A lost response must not create a second asset on retry. Scope by
+    // owner and draft so separate listings can reuse the same original.
+    let assetId: string | undefined;
+    if (uploadKey) {
+      const hash = createHash('sha256')
+        .update(JSON.stringify([userId, listingId, uploadKey]))
+        .update(file.buffer)
+        .digest('hex');
+      assetId = [
+        hash.slice(0, 8),
+        hash.slice(8, 12),
+        '4' + hash.slice(13, 16),
+        '8' + hash.slice(17, 20),
+        hash.slice(20, 32),
+      ].join('-');
+      const existing = await this.prisma.mediaAsset.findUnique({
+        where: { id: assetId },
+        select: {
+          id: true,
+          url: true,
+          uploadedById: true,
+          listingId: true,
+          type: true,
+          mimeType: true,
+          byteSize: true,
+        },
+      });
+      if (existing) return existing;
+    }
+    return this.createImageAsset('listing-image', userId, {
+      assetId,
       buffer: file.buffer,
       mimeType,
       originalName: file.originalname,
@@ -232,6 +264,7 @@ export class MediaService {
     purpose: ImageStoragePurpose,
     userId: string,
     input: {
+      assetId?: string;
       buffer: Buffer;
       mimeType: ListingImageMimeType;
       originalName?: string;
@@ -248,27 +281,35 @@ export class MediaService {
       ...(input.originalName ? { originalName: input.originalName } : {}),
     };
 
-    return this.prisma.mediaAsset.create({
-      data: {
-        uploadedById: userId,
-        listingId: input.listingId,
-        type: 'IMAGE',
-        url: stored.url,
-        storageKey: stored.storageKey,
-        mimeType: input.mimeType,
-        byteSize: input.buffer.byteLength,
-        metadata,
-      },
-      select: {
-        id: true,
-        url: true,
-        uploadedById: true,
-        listingId: true,
-        type: true,
-        mimeType: true,
-        byteSize: true,
-      },
-    });
+    const data = {
+      id: input.assetId,
+      uploadedById: userId,
+      listingId: input.listingId,
+      type: 'IMAGE' as const,
+      url: stored.url,
+      storageKey: stored.storageKey,
+      mimeType: input.mimeType,
+      byteSize: input.buffer.byteLength,
+      metadata,
+    };
+    const select = {
+      id: true,
+      url: true,
+      uploadedById: true,
+      listingId: true,
+      type: true,
+      mimeType: true,
+      byteSize: true,
+    } as const;
+    if (input.assetId) {
+      return this.prisma.mediaAsset.upsert({
+        where: { id: input.assetId },
+        create: data,
+        update: { url: stored.url },
+        select,
+      });
+    }
+    return this.prisma.mediaAsset.create({ data, select });
   }
 
   private async assertCanAttachToListing(

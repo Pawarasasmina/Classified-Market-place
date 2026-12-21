@@ -8,6 +8,7 @@ import {
   IsEnum,
   IsInt,
   IsOptional,
+  Matches,
   IsString,
   Max,
   MaxLength,
@@ -40,6 +41,9 @@ export class AdminReportEmailFiltersDto {
   @Min(1)
   @Max(365)
   days?: number;
+  @IsOptional()
+  @Matches(/^[A-Z]{3}$/)
+  currency?: string;
 
   @IsOptional()
   @IsDateString()

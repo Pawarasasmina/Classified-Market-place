@@ -1,7 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import "./inbox.css";
+import { Avatar, Icon, ListingSummary, dayLabel } from "./inbox-elements";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
 import {
   type ChatAdminReports,
@@ -34,6 +36,7 @@ type ReadEventPayload = {
   conversationId: string;
   userId: string;
   readAt: string;
+  messageIds: string[];
 };
 
 const EMPTY_BUCKETS: ChatBuckets = {
@@ -48,8 +51,7 @@ function isStaffRole(role: string) {
 
 function sortConversations(conversations: ChatConversation[]) {
   return [...conversations].sort(
-    (left, right) =>
-      new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime()
+    (left, right) => new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime()
   );
 }
 
@@ -74,14 +76,11 @@ function formatMessageTimestamp(value: string) {
 }
 
 function canDeleteForEveryone(message: ChatMessage, currentUserId: string) {
-  if (
-    message.senderId !== currentUserId ||
-    message.deletedAt ||
-    message.type === "SYSTEM"
-  ) {
+  if (message.senderId !== currentUserId || message.deletedAt || message.type === "SYSTEM") {
     return false;
   }
 
+  if (message.offerStatus && message.offerStatus !== "PENDING") return false;
   return Date.now() - new Date(message.createdAt).getTime() <= deleteForEveryoneWindowMs;
 }
 
@@ -123,20 +122,14 @@ function normalizeApiError(error: unknown, fallback: string) {
   return message || fallback;
 }
 
-function removeConversationFromBuckets(
-  buckets: ChatBuckets,
-  conversationId: string
-): ChatBuckets {
+function removeConversationFromBuckets(buckets: ChatBuckets, conversationId: string): ChatBuckets {
   return {
     active: buckets.active.filter((conversation) => conversation.id !== conversationId),
     archived: buckets.archived.filter((conversation) => conversation.id !== conversationId),
   };
 }
 
-function upsertConversation(
-  buckets: ChatBuckets,
-  conversation: ChatConversation
-): ChatBuckets {
+function upsertConversation(buckets: ChatBuckets, conversation: ChatConversation): ChatBuckets {
   const sanitized = removeConversationFromBuckets(buckets, conversation.id);
   const key: InboxView = conversation.archivedAt ? "archived" : "active";
 
@@ -179,6 +172,37 @@ function updateConversationById(
   return upsertConversation(removeConversationFromBuckets(nextBuckets, conversationId), updated);
 }
 
+async function prepareAttachment(file: File) {
+  if (file.type === "application/pdf") {
+    if (file.size > 524288) throw new Error("Choose a PDF up to 512 KB.");
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new Error("Could not read the PDF."));
+      reader.readAsDataURL(file);
+    });
+  }
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 10485760)
+    throw new Error("Choose a JPEG, PNG or WebP up to 10 MB.");
+  const bitmap = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, 1440 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Could not process this image.");
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    for (const quality of [0.84, 0.68, 0.48, 0.32]) {
+      const data = canvas.toDataURL("image/jpeg", quality);
+      if (data.length <= 699070) return data;
+    }
+    throw new Error("Choose a smaller image.");
+  } finally {
+    bitmap.close();
+  }
+}
+
 function getImagePayload(message: ChatMessage) {
   const payload = message.payload;
 
@@ -188,7 +212,7 @@ function getImagePayload(message: ChatMessage) {
 
   return {
     url: payload.url,
-    alt: typeof payload.alt === "string" ? payload.alt : message.body ?? "Shared image",
+    alt: typeof payload.alt === "string" ? payload.alt : (message.body ?? "Shared image"),
   };
 }
 
@@ -200,11 +224,8 @@ function getFilePayload(message: ChatMessage) {
   }
 
   return {
-    url: payload.url,
-    name:
-      typeof payload.name === "string"
-        ? payload.name
-        : message.body ?? "Download file",
+    url: /^(https:\/\/|data:application\/pdf;base64,)/i.test(payload.url) ? payload.url : "",
+    name: typeof payload.name === "string" ? payload.name : (message.body ?? "Download file"),
   };
 }
 
@@ -217,8 +238,7 @@ export function InboxWorkspace({
   selectedListingId,
   selectedParticipantId,
 }: InboxWorkspaceProps) {
-  const [conversationBuckets, setConversationBuckets] =
-    useState<ChatBuckets>(EMPTY_BUCKETS);
+  const [conversationBuckets, setConversationBuckets] = useState<ChatBuckets>(EMPTY_BUCKETS);
   const [inboxView, setInboxView] = useState<InboxView>("active");
   const [activeConversationId, setActiveConversationId] = useState<string | null>(
     selectedConversationId
@@ -228,20 +248,108 @@ export function InboxWorkspace({
   const [composerMode, setComposerMode] = useState<ComposerMode>("TEXT");
   const [offerAmount, setOfferAmount] = useState("");
   const [offerCurrency, setOfferCurrency] = useState("AED");
+  const [attachment, setAttachment] = useState<File | null>(null);
   const [imageUrl, setImageUrl] = useState("");
   const [error, setError] = useState("");
   const [isLoadingConversations, setIsLoadingConversations] = useState(true);
   const [typingUser, setTypingUser] = useState<string | null>(null);
+  const [delivered, setDelivered] = useState<Set<string>>(() => new Set());
   const [isSending, setIsSending] = useState(false);
   const [staffReports, setStaffReports] = useState<ChatAdminReports | null>(null);
   const [openMessageMenuId, setOpenMessageMenuId] = useState<string | null>(null);
+  const [menuBelow, setMenuBelow] = useState(false);
   const socketRef = useRef<Socket | null>(null);
   const activeIdRef = useRef<string | null>(activeConversationId);
+  const inboxLoaded = useRef(false);
   const typingTimeoutRef = useRef<number | null>(null);
   const typingStartedRef = useRef(false);
   const tempIdRef = useRef(0);
 
   const isStaff = isStaffRole(currentUserRole);
+  const [query, setQuery] = useState("");
+  const [onlyUnread, setOnlyUnread] = useState(false);
+  const [search, setSearch] = useState<string | null>(null);
+  const [menu, setMenu] = useState<"actions" | "emoji" | null>(null);
+  const [away, setAway] = useState(false);
+  const [modal, setModal] = useState<
+    | { kind: "block" | "report" | "message"; id?: string }
+    | { kind: "image"; url: string; alt: string }
+    | null
+  >(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const thread = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const follow = useRef(true);
+  const workspace = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const inbox = workspace.current;
+    if (!inbox) return;
+    const shell = inbox.closest("main")?.parentElement;
+    const header = shell?.querySelector(":scope > .marketplace-header");
+    // Measure this inbox's position, including the header and page padding.
+    // A cached or hidden route can also have a header in the document.
+    function fitInbox() {
+      if (!inbox?.getClientRects().length) return;
+      const top = inbox.getBoundingClientRect().top + window.scrollY;
+      if (top > 0) inbox.style.setProperty("--inbox-top", Math.ceil(top) + "px");
+    }
+    const observer = new ResizeObserver(fitInbox);
+    if (header) observer.observe(header);
+    observer.observe(inbox);
+    window.addEventListener("resize", fitInbox);
+    fitInbox();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", fitInbox);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!menu && !openMessageMenuId) return;
+    function close() {
+      setMenu(null);
+      setOpenMessageMenuId(null);
+    }
+    function outside(event: PointerEvent) {
+      if (event.target instanceof Element && !event.target.closest("[data-im-popover]")) close();
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key === "Escape") close();
+    }
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [menu, openMessageMenuId]);
+
+  useEffect(() => {
+    if (modal) dialog.current?.showModal();
+  }, [modal]);
+  const newest = messages.at(-1);
+  useEffect(() => {
+    const node = thread.current;
+    if (node && (follow.current || newest?.senderId === currentUserId))
+      node.scrollTop = node.scrollHeight;
+  }, [newest?.id, newest?.senderId, currentUserId, activeConversationId, typingUser, search]);
+  useEffect(() => {
+    const node = thread.current;
+    if (!node) return;
+    const observer = new ResizeObserver(() => {
+      if (follow.current) node.scrollTop = node.scrollHeight;
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [activeConversationId, newest?.conversationId]);
+  useEffect(() => {
+    const node = input.current;
+    if (node) {
+      node.style.height = "auto";
+      node.style.height = Math.min(116, node.scrollHeight) + "px";
+    }
+  }, [draft, activeConversationId, composerMode]);
 
   const apiRequest = useCallback(
     async <T,>(path: string, init: RequestInit = {}) => {
@@ -255,7 +363,11 @@ export function InboxWorkspace({
       });
 
       if (!response.ok) {
-        throw new Error(await response.text());
+        const data = await response.json().catch(() => null);
+        const message = Array.isArray(data?.message) ? data.message[0] : data?.message;
+        throw new Error(
+          typeof message === "string" ? message : "Request failed. Please try again."
+        );
       }
 
       return (await response.json()) as T;
@@ -265,9 +377,7 @@ export function InboxWorkspace({
 
   const patchConversation = useCallback(
     (conversationId: string, updater: (conversation: ChatConversation) => ChatConversation) => {
-      setConversationBuckets((current) =>
-        updateConversationById(current, conversationId, updater)
-      );
+      setConversationBuckets((current) => updateConversationById(current, conversationId, updater));
     },
     []
   );
@@ -277,10 +387,10 @@ export function InboxWorkspace({
   }, []);
 
   const applyReadReceipt = useCallback(
-    (userId: string, readAt: string) => {
+    (userId: string, readAt: string, messageIds: string[]) => {
       setMessages((current) =>
         current.map((message) => {
-          if (message.senderId !== currentUserId) {
+          if (message.senderId !== currentUserId || !messageIds.includes(message.id)) {
             return message;
           }
 
@@ -315,25 +425,22 @@ export function InboxWorkspace({
 
   const markConversationRead = useCallback(
     async (conversationId: string) => {
-      patchConversation(conversationId, (conversation) => ({
-        ...conversation,
-        unreadCount: 0,
-      }));
-
-      if (socketRef.current?.connected) {
-        socketRef.current.emit("message:read", { conversationId });
-        return;
+      if (document.hidden || activeIdRef.current !== conversationId) return;
+      try {
+        await apiRequest<ReadEventPayload>(`/messaging/conversations/${conversationId}/read`, {
+          method: "POST",
+        });
+        patchConversation(conversationId, (conversation) => ({ ...conversation, unreadCount: 0 }));
+      } catch {
+        setError("Could not save read status. Reopen the chat to retry.");
       }
-
-      await apiRequest<ReadEventPayload>(`/messaging/conversations/${conversationId}/read`, {
-        method: "POST",
-      });
     },
     [apiRequest, patchConversation]
   );
 
   const reconcileOutboundMessage = useCallback(
     (tempId: string, realMessage: ChatMessage) => {
+      if (activeIdRef.current !== realMessage.conversationId) return;
       setMessages((current) => {
         const withoutTemp = current.filter((message) => message.id !== tempId);
         if (withoutTemp.some((message) => message.id === realMessage.id)) {
@@ -361,17 +468,93 @@ export function InboxWorkspace({
     const socket = io(`${apiBaseUrl}/messaging`, {
       auth: { token: accessToken },
       transports: ["websocket", "polling"],
+      tryAllTransports: true,
     });
     socketRef.current = socket;
 
-    socket.on("connect", () => {
+    let revision = 0;
+    let refreshing = false;
+    let refreshAgain = false;
+    async function synchronize() {
+      if (refreshing) {
+        refreshAgain = true;
+        return;
+      }
+      refreshing = true;
+      try {
+        await reloadHistory();
+      } finally {
+        refreshing = false;
+        if (refreshAgain && socketRef.current === socket) {
+          refreshAgain = false;
+          void synchronize();
+        }
+      }
+    }
+    async function reloadHistory() {
+      const version = ++revision;
+      const id = activeIdRef.current;
+      try {
+        const [active, archived, history] = await Promise.all([
+          apiRequest<ChatConversation[]>("/messaging/conversations"),
+          apiRequest<ChatConversation[]>("/messaging/conversations?archived=true"),
+          id
+            ? apiRequest<ChatMessage[]>(`/messaging/conversations/${id}/messages`)
+            : Promise.resolve([]),
+        ]);
+        if (version !== revision || socketRef.current !== socket || activeIdRef.current !== id)
+          return;
+        setConversationBuckets({ active, archived });
+        if (id) {
+          setMessages((current) => [
+            ...history,
+            ...current.filter((m) => m.id.startsWith("temp-") && m.conversationId === id),
+          ]);
+          if (
+            history.some(
+              (m) =>
+                m.senderId !== currentUserId && !m.readBy.some((r) => r.userId === currentUserId)
+            )
+          )
+            void markConversationRead(id);
+        }
+      } catch {
+        if (socketRef.current === socket)
+          setError("Could not refresh the inbox. Check your connection.");
+      }
+    }
+    const refreshVisible = () => {
+      if (!document.hidden) void synchronize();
+    };
+    const fallback = window.setInterval(() => {
+      if (!socket.connected && navigator.onLine) refreshVisible();
+    }, 5000);
+    document.addEventListener("visibilitychange", refreshVisible);
+    window.addEventListener("online", refreshVisible);
+    socket.on("conversation:changed", () => {
+      setTypingUser(null);
+      void synchronize();
+    });
+    socket.on("disconnect", () => {
+      setTypingUser(null);
+      typingStartedRef.current = false;
+    });
+    socket.on("messaging:ready", () => {
+      void synchronize();
       if (activeIdRef.current) {
         socket.emit("conversation:join", { conversationId: activeIdRef.current });
       }
     });
 
-    socket.on("message:new", (message: ChatMessage) => {
+    socket.on("message:delivered", ({ messageId }: { messageId: string }) => {
+      setDelivered((previous) => new Set(previous).add(messageId));
+    });
+    socket.on("message:new", (message: ChatMessage, ack?: (id: string) => void) => {
+      ack?.(message.id);
+      revision++;
+      if (refreshing) refreshAgain = true;
       const isActiveThread = message.conversationId === activeIdRef.current;
+      if (!isActiveThread) void synchronize();
 
       if (isActiveThread) {
         setMessages((current) =>
@@ -398,7 +581,7 @@ export function InboxWorkspace({
           updatedAt: message.updatedAt,
           archivedAt: null,
           unreadCount:
-            message.senderId !== currentUserId && !isActiveThread
+            message.senderId !== currentUserId && (!isActiveThread || document.hidden)
               ? existing.unreadCount + 1
               : 0,
         });
@@ -407,7 +590,7 @@ export function InboxWorkspace({
 
     socket.on("message:read", (payload: ReadEventPayload) => {
       if (payload.conversationId === activeIdRef.current) {
-        applyReadReceipt(payload.userId, payload.readAt);
+        applyReadReceipt(payload.userId, payload.readAt, payload.messageIds);
       }
 
       if (payload.userId === currentUserId) {
@@ -506,18 +689,14 @@ export function InboxWorkspace({
     socket.on("message:deleted", (message: ChatMessage) => {
       setOpenMessageMenuId((current) => (current === message.id ? null : current));
       if (message.conversationId === activeIdRef.current) {
-        setMessages((current) =>
-          current.map((item) => (item.id === message.id ? message : item))
-        );
+        setMessages((current) => current.map((item) => (item.id === message.id ? message : item)));
       }
 
       setConversationBuckets((current) =>
         updateConversationById(current, message.conversationId, (conversation) => ({
           ...conversation,
           lastMessage:
-            conversation.lastMessage?.id === message.id
-              ? message
-              : conversation.lastMessage,
+            conversation.lastMessage?.id === message.id ? message : conversation.lastMessage,
           updatedAt:
             conversation.lastMessage?.id === message.id
               ? message.updatedAt
@@ -530,12 +709,16 @@ export function InboxWorkspace({
       if (activeIdRef.current) {
         stopTyping(activeIdRef.current);
       }
+      window.clearInterval(fallback);
+      document.removeEventListener("visibilitychange", refreshVisible);
+      window.removeEventListener("online", refreshVisible);
       socket.disconnect();
       socketRef.current = null;
     };
   }, [
     accessToken,
     apiBaseUrl,
+    apiRequest,
     applyReadReceipt,
     currentUserId,
     markConversationRead,
@@ -544,6 +727,9 @@ export function InboxWorkspace({
   ]);
 
   useEffect(() => {
+    // A token renewal reconnects the socket and reloads the current thread.
+    // Only apply the original URL selection on first load of this keyed inbox.
+    if (inboxLoaded.current) return;
     let cancelled = false;
 
     async function load() {
@@ -555,15 +741,15 @@ export function InboxWorkspace({
           apiRequest<ChatConversation[]>("/messaging/conversations"),
           apiRequest<ChatConversation[]>("/messaging/conversations?archived=true"),
         ]);
+        if (cancelled) return;
         const reportsPromise = isStaff
           ? apiRequest<ChatAdminReports>("/messaging/admin/reports").catch(() => null)
           : Promise.resolve(null);
-        let targetConversation =
-          selectedConversationId
-            ? active.find((conversation) => conversation.id === selectedConversationId) ??
-              archived.find((conversation) => conversation.id === selectedConversationId) ??
-              null
-            : active[0] ?? archived[0] ?? null;
+        let targetConversation = selectedConversationId
+          ? (active.find((conversation) => conversation.id === selectedConversationId) ??
+            archived.find((conversation) => conversation.id === selectedConversationId) ??
+            null)
+          : (active[0] ?? archived[0] ?? null);
 
         if (selectedListingId) {
           targetConversation = await apiRequest<ChatConversation>("/messaging/conversations", {
@@ -577,6 +763,13 @@ export function InboxWorkspace({
           });
         }
 
+        if (
+          !selectedConversationId &&
+          !selectedParticipantId &&
+          !selectedListingId &&
+          window.matchMedia("(max-width: 760px)").matches
+        )
+          targetConversation = null;
         const nextBuckets = targetConversation
           ? upsertConversation(
               {
@@ -589,20 +782,21 @@ export function InboxWorkspace({
               active,
               archived,
             };
-        const nextMessages =
-          targetConversation?.id
-            ? await apiRequest<ChatMessage[]>(
-                `/messaging/conversations/${targetConversation.id}/messages`
-              )
-            : [];
+        const nextMessages = targetConversation?.id
+          ? await apiRequest<ChatMessage[]>(
+              `/messaging/conversations/${targetConversation.id}/messages`
+            )
+          : [];
         const reports = await reportsPromise;
 
         if (cancelled) {
           return;
         }
 
+        inboxLoaded.current = true;
         setConversationBuckets(nextBuckets);
         setInboxView(targetConversation?.archivedAt ? "archived" : "active");
+        activeIdRef.current = targetConversation?.id ?? null;
         setActiveConversationId(targetConversation?.id ?? null);
         setMessages(nextMessages);
         setStaffReports(reports);
@@ -640,32 +834,43 @@ export function InboxWorkspace({
 
   const activeConversation =
     conversationBuckets.active.find((conversation) => conversation.id === activeConversationId) ??
-    conversationBuckets.archived.find(
-      (conversation) => conversation.id === activeConversationId
-    ) ??
+    conversationBuckets.archived.find((conversation) => conversation.id === activeConversationId) ??
     null;
   const visibleConversations =
     inboxView === "active" ? conversationBuckets.active : conversationBuckets.archived;
   const otherParticipants =
-    activeConversation?.participants.filter((participant) => participant.userId !== currentUserId) ??
-    [];
+    activeConversation?.participants.filter(
+      (participant) => participant.userId !== currentUserId
+    ) ?? [];
   const activeCounterpart = activeConversation?.counterpart ?? otherParticipants[0] ?? null;
-  const lastOwnMessage = [...messages]
-    .reverse()
-    .find((message) => message.senderId === currentUserId);
-  const lastOwnMessageRead =
-    lastOwnMessage?.readBy.some((receipt) => receipt.userId !== currentUserId) ?? false;
-
   async function openConversation(conversation: ChatConversation, nextView: InboxView) {
     stopTyping(activeIdRef.current);
     setInboxView(nextView);
+    setMenu(null);
+    setAway(false);
+    follow.current = true;
+    setSearch(null);
+    setError("");
     setActiveConversationId(conversation.id);
     activeIdRef.current = conversation.id;
     setOpenMessageMenuId(null);
     socketRef.current?.emit("conversation:join", { conversationId: conversation.id });
-    setMessages(
-      await apiRequest<ChatMessage[]>(`/messaging/conversations/${conversation.id}/messages`)
+    setMessages([]);
+    setAttachment(null);
+    setImageUrl("");
+    setDraft("");
+    setOfferAmount("");
+    setComposerMode("TEXT");
+    const history = await apiRequest<ChatMessage[]>(
+      `/messaging/conversations/${conversation.id}/messages`
     );
+    if (activeIdRef.current !== conversation.id) return;
+    setMessages((current) => [
+      ...history,
+      ...current.filter(
+        (m) => m.conversationId === conversation.id && !history.some((item) => item.id === m.id)
+      ),
+    ]);
     setTypingUser(null);
     await markConversationRead(conversation.id);
   }
@@ -681,9 +886,9 @@ export function InboxWorkspace({
           payload?: Record<string, unknown> | null;
         }
       | {
-          type: "IMAGE";
+          type: "IMAGE" | "FILE";
           body?: string | null;
-          payload: { url: string; alt?: string };
+          payload: { url: string; alt?: string; name?: string };
         }
       | {
           type: "LISTING_CARD";
@@ -691,7 +896,11 @@ export function InboxWorkspace({
           payload?: Record<string, unknown> | null;
         }
   ) {
-    if (!activeConversationId || !activeConversation) {
+    if (
+      !activeConversationId ||
+      !activeConversation ||
+      activeIdRef.current !== activeConversationId
+    ) {
       return;
     }
 
@@ -707,9 +916,12 @@ export function InboxWorkspace({
       senderRole: currentUserRole,
       senderAvatarUrl: null,
       type: input.type,
-      body: "body" in input ? input.body ?? null : null,
+      body: "body" in input ? (input.body ?? null) : null,
       payload: input.payload ?? null,
-      listingId: "listingId" in input ? input.listingId ?? activeConversation.listingId : activeConversation.listingId,
+      listingId:
+        "listingId" in input
+          ? (input.listingId ?? activeConversation.listingId)
+          : activeConversation.listingId,
       listing: activeConversation.listing,
       offerAmount: input.type === "OFFER" ? input.offerAmount : null,
       offerCurrency: input.type === "OFFER" ? input.offerCurrency : null,
@@ -734,13 +946,19 @@ export function InboxWorkspace({
     try {
       if (socket?.connected) {
         await new Promise<void>((resolve, reject) => {
-          socket.emit(
+          socket.timeout(10000).emit(
             "message:send",
             {
               conversationId: activeConversationId,
               message: input,
             },
-            (response: ChatMessage | { message?: string }) => {
+            (timeout: Error | null, response: ChatMessage | { message?: string }) => {
+              if (timeout) {
+                reject(
+                  new Error("Confirmation timed out. Check the conversation before retrying.")
+                );
+                return;
+              }
               if (response && "id" in response) {
                 reconcileOutboundMessage(tempId, response);
                 resolve();
@@ -762,6 +980,9 @@ export function InboxWorkspace({
         reconcileOutboundMessage(tempId, message);
       }
 
+      if (activeIdRef.current !== activeConversationId) return;
+      setAttachment(null);
+      setComposerMode("TEXT");
       setDraft("");
       setOfferAmount("");
       setImageUrl("");
@@ -770,8 +991,7 @@ export function InboxWorkspace({
       setMessages((current) => current.filter((message) => message.id !== tempId));
       patchConversation(activeConversationId, (conversation) => ({
         ...conversation,
-        lastMessage:
-          conversation.lastMessage?.id === tempId ? null : conversation.lastMessage,
+        lastMessage: conversation.lastMessage?.id === tempId ? null : conversation.lastMessage,
       }));
       setError(normalizeApiError(sendError, "Could not send your message."));
       throw sendError;
@@ -786,17 +1006,25 @@ export function InboxWorkspace({
     }
 
     if (!activeConversation.canSend) {
-      setError(
-        activeConversation.sendDisabledReason ?? "This conversation is read-only."
-      );
+      setError(activeConversation.sendDisabledReason ?? "This conversation is read-only.");
       return;
     }
 
     try {
       if (composerMode === "OFFER") {
         const amount = Number(offerAmount);
-        if (!Number.isFinite(amount) || amount <= 0) {
-          setError("Enter a valid offer amount.");
+        if (
+          !Number.isFinite(amount) ||
+          amount <= 0 ||
+          amount >= 1e10 ||
+          Number(amount.toFixed(2)) !== amount
+        ) {
+          setError("Enter a positive offer below 10 billion with up to two decimal places.");
+          return;
+        }
+
+        if (offerCurrency.trim() && !/^[a-z]{3}$/i.test(offerCurrency.trim())) {
+          setError("Use a three-letter currency code.");
           return;
         }
 
@@ -812,8 +1040,24 @@ export function InboxWorkspace({
       }
 
       if (composerMode === "IMAGE") {
-        if (!imageUrl.trim()) {
-          setError("Enter an image URL to share.");
+        if (attachment) {
+          setIsSending(true);
+          try {
+            const url = await prepareAttachment(attachment);
+            await sendPayloadMessage({
+              type: attachment.type === "application/pdf" ? "FILE" : "IMAGE",
+              body: draft.trim() || null,
+              payload: { url, name: attachment.name },
+            });
+          } catch (error) {
+            setError(normalizeApiError(error, "Could not send attachment."));
+          } finally {
+            setIsSending(false);
+          }
+          return;
+        }
+        if (!/^https:\/\//i.test(imageUrl.trim())) {
+          setError("Choose a file or enter an HTTPS image URL.");
           return;
         }
 
@@ -917,14 +1161,8 @@ export function InboxWorkspace({
     }
   }
 
-  async function reportConversation() {
+  async function reportConversation(reason: string) {
     if (!activeConversationId) {
-      return;
-    }
-
-    const reason = window.prompt("Why are you reporting this conversation?");
-
-    if (!reason?.trim()) {
       return;
     }
 
@@ -939,14 +1177,10 @@ export function InboxWorkspace({
     }
   }
 
-  async function blockCounterpart() {
+  async function blockCounterpart(reason: string) {
     if (!activeConversationId || !activeCounterpart) {
       return;
     }
-
-    const reason = window.prompt(
-      `Block ${activeCounterpart.displayName}? Add an optional reason.`
-    );
 
     try {
       const updated = await apiRequest<ChatConversation>(
@@ -963,13 +1197,7 @@ export function InboxWorkspace({
     }
   }
 
-  async function reportMessage(messageId: string) {
-    const reason = window.prompt("Why are you reporting this message?");
-
-    if (!reason?.trim()) {
-      return;
-    }
-
+  async function reportMessage(messageId: string, reason: string) {
     try {
       await apiRequest(`/messaging/messages/${messageId}/report`, {
         method: "POST",
@@ -991,14 +1219,20 @@ export function InboxWorkspace({
 
       if (socket?.connected) {
         const result = await new Promise<ChatOfferUpdateResult>((resolve, reject) => {
-          socket.emit(
+          socket.timeout(10000).emit(
             "offer:update",
             {
               messageId: message.id,
               conversationId: activeConversationId,
               update: { status },
             },
-            (response: ChatOfferUpdateResult | { message?: string }) => {
+            (timeout: Error | null, response: ChatOfferUpdateResult | { message?: string }) => {
+              if (timeout) {
+                reject(
+                  new Error("Confirmation timed out. Check the conversation before retrying.")
+                );
+                return;
+              }
               if (response && "offerMessage" in response) {
                 resolve(response);
                 return;
@@ -1023,10 +1257,11 @@ export function InboxWorkspace({
         }
       );
 
+      if (activeIdRef.current !== activeConversationId) return;
       setMessages((current) => [
-        ...current.map((item) =>
-          item.id === result.offerMessage.id ? result.offerMessage : item
-        ),
+        ...current
+          .filter((item) => item.id !== result.systemMessage.id)
+          .map((item) => (item.id === result.offerMessage.id ? result.offerMessage : item)),
         result.systemMessage,
       ]);
     } catch (offerError) {
@@ -1034,10 +1269,7 @@ export function InboxWorkspace({
     }
   }
 
-  async function deleteMessage(
-    message: ChatMessage,
-    scope: "me" | "everyone"
-  ) {
+  async function deleteMessage(message: ChatMessage, scope: "me" | "everyone") {
     if (!activeConversationId || message.deletedAt) {
       return;
     }
@@ -1048,14 +1280,20 @@ export function InboxWorkspace({
 
       if (socket?.connected) {
         const deleted = await new Promise<ChatDeleteMessageResult>((resolve, reject) => {
-          socket.emit(
+          socket.timeout(10000).emit(
             "message:delete",
             {
               messageId: message.id,
               conversationId: activeConversationId,
               scope,
             },
-            (response: ChatDeleteMessageResult | { message?: string }) => {
+            (timeout: Error | null, response: ChatDeleteMessageResult | { message?: string }) => {
+              if (timeout) {
+                reject(
+                  new Error("Confirmation timed out. Check the conversation before retrying.")
+                );
+                return;
+              }
               if (response && "scope" in response) {
                 resolve(response);
                 return;
@@ -1082,9 +1320,7 @@ export function InboxWorkspace({
                 : conversation.updatedAt,
           }));
         } else {
-          setMessages((current) =>
-            current.filter((item) => item.id !== deleted.messageId)
-          );
+          setMessages((current) => current.filter((item) => item.id !== deleted.messageId));
           patchConversation(activeConversationId, (conversation) => ({
             ...conversation,
             lastMessage:
@@ -1103,8 +1339,9 @@ export function InboxWorkspace({
       const deleted = await apiRequest<ChatDeleteMessageResult>(
         `/messaging/messages/${message.id}?scope=${scope}`,
         {
-        method: "DELETE",
-      });
+          method: "DELETE",
+        }
+      );
       if (deleted.scope === "everyone") {
         setMessages((current) =>
           current.map((item) => (item.id === deleted.message.id ? deleted.message : item))
@@ -1139,598 +1376,788 @@ export function InboxWorkspace({
     }
   }
 
+  const listing = activeConversation?.listing;
+  const canOffer = listing && listing.sellerId !== currentUserId;
+  const locked = !activeConversation?.canSend;
+  const matches = visibleConversations.filter(
+    (c) =>
+      (!onlyUnread || c.unreadCount > 0) &&
+      [
+        c.counterpart?.displayName,
+        c.title,
+        c.listing?.title,
+        messagePreview(c.lastMessage, currentUserId),
+      ].some((text) => text?.toLowerCase().includes(query.trim().toLowerCase()))
+  );
+  const unread = conversationBuckets.active.reduce((total, c) => total + c.unreadCount, 0);
+  const results = search?.trim()
+    ? messages.filter((m) =>
+        [
+          messagePreview(m, currentUserId),
+          m.body,
+          m.offerStatus,
+          m.type === "LISTING_CARD" ? m.listing?.title : null,
+          m.payload?.name,
+        ].some(
+          (text) =>
+            typeof text === "string" && text.toLowerCase().includes(search.trim().toLowerCase())
+        )
+      )
+    : messages;
+  function preference(change: { archived?: boolean; muted?: boolean }) {
+    setMenu(null);
+    setOnlyUnread(false);
+    void togglePreference(change).catch((e) =>
+      setError(normalizeApiError(e, "Could not update conversation."))
+    );
+  }
+  function chooseMode(mode: ComposerMode) {
+    stopTyping(activeConversationId);
+    setMenu(null);
+    setError("");
+    setComposerMode(mode);
+    if (mode === "OFFER") setOfferCurrency(listing?.currency ?? "AED");
+    if (mode !== "IMAGE") {
+      setAttachment(null);
+      setImageUrl("");
+    }
+    if (mode === "TEXT") input.current?.focus();
+  }
+  function toggleMenu(next: NonNullable<typeof menu>) {
+    setOpenMessageMenuId(null);
+    setMenu(menu === next ? null : next);
+  }
+  function showModal(action: NonNullable<typeof modal>) {
+    setMenu(null);
+    setOpenMessageMenuId(null);
+    setModal(action);
+  }
   function renderMessageBody(message: ChatMessage) {
-    if (message.deletedAt) {
+    if (message.deletedAt) return <em>This message was deleted</em>;
+    if (message.type === "LISTING_CARD" && message.listing)
+      return <ListingSummary listing={message.listing} />;
+    if (message.type === "OFFER")
       return (
-        <p className="italic opacity-80">
-          This message was deleted
-        </p>
-      );
-    }
-
-    if (message.type === "SYSTEM") {
-      return (
-        <div className="rounded-full border border-[var(--line)] bg-[var(--surface-strong)] px-4 py-2 text-center text-xs font-semibold text-[var(--muted)]">
-          {message.body ?? "Conversation updated"}
-        </div>
-      );
-    }
-
-    if (message.type === "LISTING_CARD") {
-      const listing = message.listing;
-
-      return (
-        <div className="space-y-3">
-          <p className="text-xs font-bold uppercase tracking-[0.16em] opacity-70">
-            Listing shared
-          </p>
-          {listing ? (
-            <div className="rounded-md border border-[var(--line)] bg-[var(--surface-strong)] p-3 text-[var(--foreground)]">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="font-bold">{listing.title}</p>
-                  <p className="mt-1 text-xs text-[var(--muted)]">
-                    {listing.currency} {listing.price.toLocaleString()} · {listing.categoryName}
-                  </p>
-                </div>
-                <Link
-                  href={`/listings/${listing.id}`}
-                  className="text-xs font-bold text-[var(--brand)] underline-offset-2 hover:underline"
-                >
-                  View listing
-                </Link>
-              </div>
-            </div>
-          ) : (
-            <p className="text-sm">{message.body ?? "Listing details shared"}</p>
-          )}
-        </div>
-      );
-    }
-
-    if (message.type === "OFFER") {
-      const isSeller = activeConversation?.listing?.sellerId === currentUserId;
-      const canRespond =
-        isSeller &&
-        message.senderId !== currentUserId &&
-        message.offerStatus === "PENDING" &&
-        activeConversation?.canSend;
-
-      return (
-        <div className="space-y-3">
-          <div>
-            <p className="text-xs font-bold uppercase tracking-[0.16em] opacity-70">
-              Offer
-            </p>
-            <p className="mt-2 text-lg font-black">
-              {message.offerCurrency} {message.offerAmount?.toLocaleString()}
-            </p>
-            <p className="mt-1 text-xs font-semibold uppercase tracking-[0.14em] opacity-70">
-              {message.offerStatus}
-            </p>
+        <div className="im-offer">
+          <div className="im-line">
+            <Icon name="tag" size={16} />
+            {message.senderId === currentUserId ? "Your offer" : "Offer received"}
+            <span className="im-state" data-state={message.offerStatus}>
+              {message.offerStatus === "ACCEPTED" && <Icon name="check" size={14} />}
+              {message.offerStatus?.toLowerCase()}
+            </span>
           </div>
-          {message.body ? <p>{message.body}</p> : null}
-          {canRespond ? (
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => void updateOfferStatus(message, "ACCEPTED")}
-                className="rounded-md bg-emerald-600 px-3 py-2 text-xs font-bold text-white"
-              >
-                Accept
-              </button>
-              <button
-                type="button"
-                onClick={() => void updateOfferStatus(message, "DECLINED")}
-                className="rounded-md border border-[var(--line)] bg-white/10 px-3 py-2 text-xs font-bold"
-              >
-                Decline
-              </button>
-            </div>
-          ) : null}
+          <strong>
+            {message.offerCurrency} {message.offerAmount?.toLocaleString()}
+          </strong>
+          {message.body && <p>{message.body}</p>}
+          {message.senderId !== currentUserId &&
+            listing?.sellerId === currentUserId &&
+            message.offerStatus === "PENDING" &&
+            !locked && (
+              <div className="im-line">
+                <button
+                  className="im-primary"
+                  onClick={() => void updateOfferStatus(message, "ACCEPTED")}
+                >
+                  Accept
+                </button>
+                <button
+                  className="im-outline"
+                  onClick={() => void updateOfferStatus(message, "DECLINED")}
+                >
+                  Decline
+                </button>
+              </div>
+            )}
         </div>
       );
-    }
-
-    if (message.type === "IMAGE") {
-      const image = getImagePayload(message);
-
-      return (
-        <div className="space-y-3">
-          {image ? (
+    const image = message.type === "IMAGE" && getImagePayload(message);
+    const file = message.type === "FILE" && getFilePayload(message);
+    return (
+      <>
+        {image && (
+          <button
+            className="im-preview"
+            onClick={() => showModal({ kind: "image", ...image })}
+            aria-label="Expand image"
+          >
             <img
               src={image.url}
               alt={image.alt}
-              className="max-h-72 w-full rounded-md object-cover"
+              referrerPolicy="no-referrer"
+              onLoad={() => {
+                if (thread.current && follow.current)
+                  thread.current.scrollTop = thread.current.scrollHeight;
+              }}
             />
-          ) : null}
-          {message.body ? <p>{message.body}</p> : null}
-        </div>
-      );
-    }
-
-    if (message.type === "FILE") {
-      const file = getFilePayload(message);
-
-      return (
-        <div className="space-y-3">
-          {file ? (
-            <a
-              href={file.url}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex rounded-md border border-[var(--line)] px-3 py-2 text-sm font-semibold underline-offset-2 hover:underline"
-            >
-              {file.name}
-            </a>
-          ) : null}
-          {message.body ? <p>{message.body}</p> : null}
-        </div>
-      );
-    }
-
-    return <p>{message.body}</p>;
+          </button>
+        )}
+        {file && file.url && (
+          <a
+            className="im-file"
+            href={file.url}
+            download={file.name}
+            target="_blank"
+            rel="noreferrer"
+          >
+            <Icon name="file" />
+            {file.name}
+            <Icon name="down" size={16} />
+          </a>
+        )}
+        {message.body && <p>{message.body}</p>}
+      </>
+    );
   }
 
   return (
-    <div className="messages-workspace grid gap-4 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
-      <aside className="panel messages-sidebar h-fit min-w-0 overflow-hidden">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <p className="section-eyebrow">Inbox</p>
-            <h2 className="mt-1.5 text-lg font-black text-[var(--foreground)]">
-              Conversations
-            </h2>
+    <div ref={workspace} className="inbox-ui" data-open={Boolean(activeConversation)}>
+      <aside className="im-sidebar">
+        <div className="im-sidebar-head">
+          <div className="im-line">
+            <h1>Messages</h1>
+            {unread > 0 && <span className="im-badge">{unread}</span>}
+            <button
+              className="im-icon"
+              title={
+                inboxView === "archived" ? "Show active conversations" : "Archived conversations"
+              }
+              aria-label="Archived conversations"
+              aria-pressed={inboxView === "archived"}
+              onClick={() => {
+                setInboxView(inboxView === "archived" ? "active" : "archived");
+                setOnlyUnread(false);
+              }}
+            >
+              <Icon name="archive" size={21} />
+            </button>
           </div>
-          <div className="messages-segmented-control flex rounded-xl border border-[var(--line)] bg-[var(--surface-strong)] p-1 text-xs font-bold">
-            <button
-              type="button"
-              onClick={() => setInboxView("active")}
-              className={`rounded px-3 py-2 ${
-                inboxView === "active"
-                  ? "bg-[var(--brand)] text-white"
-                  : "text-[var(--muted)]"
-              }`}
-            >
-              Active
-            </button>
-            <button
-              type="button"
-              onClick={() => setInboxView("archived")}
-              className={`rounded px-3 py-2 ${
-                inboxView === "archived"
-                  ? "bg-[var(--brand)] text-white"
-                  : "text-[var(--muted)]"
-              }`}
-            >
-              Archived
-            </button>
+          <label className="im-search">
+            <Icon name="search" size={18} />
+            <input
+              type="search"
+              placeholder="Search conversations"
+              aria-label="Search conversations"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </label>
+          <div className="im-tabs">
+            {(["All", "Unread", "Archived"] as const).map((tab) => (
+              <button
+                key={tab}
+                aria-pressed={
+                  tab === (inboxView === "archived" ? "Archived" : onlyUnread ? "Unread" : "All")
+                }
+                onClick={() => {
+                  setInboxView(tab === "Archived" ? "archived" : "active");
+                  setOnlyUnread(tab === "Unread");
+                }}
+              >
+                {tab}
+              </button>
+            ))}
           </div>
         </div>
-        <div className="mt-4 grid gap-2.5">
-          {visibleConversations.map((conversation) => (
+        <div className="im-list">
+          {matches.map((c) => (
             <button
-              key={conversation.id}
-              type="button"
-              onClick={() => void openConversation(conversation, inboxView)}
-              className={`messages-conversation-card w-full min-w-0 rounded-xl border px-3 py-3 text-left text-sm transition ${
-                conversation.id === activeConversationId
-                  ? "border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--foreground)]"
-                  : "border-[var(--line)] bg-[var(--surface)] hover:border-[var(--brand)]"
-              }`}
+              key={c.id}
+              className="im-conversation"
+              aria-current={c.id === activeConversationId}
+              onClick={() => {
+                if (c.id === activeConversationId) return;
+                void openConversation(c, inboxView).catch((e) =>
+                  setError(normalizeApiError(e, "Could not open chat."))
+                );
+              }}
             >
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <span className="block truncate font-bold">{conversation.title}</span>
-                  <span className="mt-1 block truncate text-xs text-[var(--muted)]">
-                    {conversation.listing
-                      ? `${conversation.listing.categoryName} · ${conversation.listing.currency} ${conversation.listing.price.toLocaleString()}`
-                      : conversation.counterpart?.role ?? "Direct"}
+              <Avatar person={c.counterpart} />
+              <span className="im-summary">
+                <span className="im-line">
+                  <strong>{c.counterpart?.displayName || c.title}</strong>
+                  {c.mutedAt && <Icon name="mute" size={14} />}
+                  <time>{formatConversationTimestamp(c.updatedAt)}</time>
+                </span>
+                {c.listing && <span className="im-subject">{c.listing.title}</span>}
+                <span className="im-line">
+                  <span>
+                    {c.lastMessage?.senderId === currentUserId && c.lastMessage.type !== "SYSTEM"
+                      ? "You: "
+                      : ""}
+                    {messagePreview(c.lastMessage, currentUserId)}
                   </span>
-                </div>
-                <span className="shrink-0 text-[11px] text-[var(--muted)]">
-                  {formatConversationTimestamp(conversation.updatedAt)}
+                  {c.unreadCount > 0 && <b className="im-badge">{c.unreadCount}</b>}
                 </span>
-              </div>
-              <span className="mt-2 block truncate text-[var(--muted)]">
-                {messagePreview(conversation.lastMessage, currentUserId)}
               </span>
-              <div className="mt-3 flex min-w-0 items-center justify-between gap-2 text-xs text-[var(--muted)]">
-                <span className="min-w-0 truncate">
-                  {conversation.counterpart
-                    ? `${conversation.counterpart.displayName} · ${conversation.counterpart.role}`
-                    : "Conversation"}
-                </span>
-                <div className="flex shrink-0 items-center gap-2">
-                  {conversation.mutedAt ? (
-                    <span className="rounded-full border border-[var(--line)] px-2 py-1">
-                      Muted
-                    </span>
-                  ) : null}
-                  {conversation.unreadCount ? (
-                    <span className="rounded-full bg-[var(--brand)] px-2 py-1 font-bold text-white">
-                      {conversation.unreadCount}
-                    </span>
-                  ) : null}
-                </div>
-              </div>
             </button>
           ))}
-          {isLoadingConversations ? (
-            <div className="messages-placeholder rounded-xl border border-dashed border-[var(--line)] bg-[var(--surface-strong)] px-4 py-5 text-sm text-[var(--muted)]">
-              Loading conversations...
+          {!matches.length && (
+            <div className="im-empty">
+              <Icon name="chat" size={30} />
+              {isLoadingConversations
+                ? "Loading conversations…"
+                : query
+                  ? "No conversations found"
+                  : onlyUnread
+                    ? "You’re all caught up"
+                    : inboxView === "archived"
+                      ? "No archived chats"
+                      : "No conversations yet"}
             </div>
-          ) : !visibleConversations.length ? (
-            <div className="messages-placeholder rounded-xl border border-dashed border-[var(--line)] bg-[var(--surface-strong)] px-4 py-5 text-sm text-[var(--muted)]">
-              {inboxView === "active"
-                ? "No active conversations yet."
-                : "No archived conversations yet."}
-            </div>
-          ) : null}
+          )}
         </div>
-
-        {isStaff && staffReports ? (
-          <div className="mt-6 rounded-md border border-[var(--line)] bg-[var(--surface-strong)] p-4">
-            <p className="text-xs font-bold uppercase tracking-[0.16em] text-[var(--muted)]">
-              Staff queue
-            </p>
-            <p className="mt-2 text-sm font-semibold text-[var(--foreground)]">
+        {isStaff && staffReports && (
+          <div className="im-queue">
+            <strong>Staff queue</strong>
+            <p>
               {staffReports.conversationReports.length} conversation reports ·{" "}
               {staffReports.messageReports.length} message reports
             </p>
-            {staffReports.conversationReports.slice(0, 2).map((report) => (
-              <div key={report.id} className="mt-3 text-xs text-[var(--muted)]">
-                <span className="font-bold text-[var(--foreground)]">
-                  {report.listingTitle ?? "Conversation"}
-                </span>
-                <span> · {report.reason}</span>
-              </div>
+            {staffReports.conversationReports.slice(0, 2).map((r) => (
+              <p key={r.id}>
+                {r.listingTitle ?? "Conversation"} · {r.reason}
+              </p>
             ))}
           </div>
-        ) : null}
+        )}
+        {!activeConversation && error && (
+          <p role="alert" className="im-note">
+            {error}
+          </p>
+        )}
       </aside>
-
-      <section className="panel messages-chat-panel min-w-0">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <p className="section-eyebrow">Chat</p>
-            <h2 className="mt-1.5 text-lg font-black text-[var(--foreground)]">
-              {activeConversation?.title ?? "Select a conversation"}
-            </h2>
-            {activeCounterpart ? (
-              <p className="mt-1.5 flex flex-wrap items-center gap-2 text-sm text-[var(--muted)]">
-                <span
-                  className={`inline-block h-2.5 w-2.5 rounded-full ${
-                    activeCounterpart.online ? "bg-emerald-500" : "bg-slate-300"
-                  }`}
-                />
-                {activeCounterpart.displayName}
-                <span className="rounded-full border border-[var(--line)] px-2 py-1 text-[11px] font-bold uppercase tracking-[0.14em]">
-                  {activeCounterpart.role}
+      <section className="im-chat" aria-label="Conversation">
+        {activeConversation ? (
+          <>
+            <header className="im-head">
+              <button
+                className="im-icon im-back"
+                aria-label="Back to conversations"
+                onClick={() => {
+                  stopTyping(activeConversationId);
+                  activeIdRef.current = null;
+                  setActiveConversationId(null);
+                  setMessages([]);
+                  setSearch(null);
+                  setError("");
+                }}
+              >
+                <Icon name="back" />
+              </button>
+              <Avatar person={activeCounterpart} />
+              <div className="im-person">
+                <h2>{activeCounterpart?.displayName ?? activeConversation.title}</h2>
+                <span>
+                  {typingUser ? "Typing…" : activeCounterpart?.online ? <b>Online</b> : "Offline"}
+                  {activeCounterpart && (
+                    <>
+                      {" "}
+                      · <span>{activeCounterpart.role.toLowerCase()}</span>
+                    </>
+                  )}
                 </span>
-                <span>{activeCounterpart.online ? "online" : "offline"}</span>
-              </p>
-            ) : null}
-          </div>
-          {activeConversation ? (
-            <div className="flex flex-wrap items-center gap-2">
-              {activeConversation.listing ? (
+              </div>
+              <button
+                className="im-icon"
+                title="Search messages"
+                aria-label="Search messages"
+                aria-pressed={search !== null}
+                onClick={() => setSearch(search === null ? "" : null)}
+              >
+                <Icon name="search" size={21} />
+              </button>
+              <button
+                className="im-icon"
+                title={activeConversation.mutedAt ? "Unmute" : "Mute"}
+                aria-label={activeConversation.mutedAt ? "Unmute" : "Mute"}
+                aria-pressed={!!activeConversation.mutedAt}
+                onClick={() => preference({ muted: !activeConversation.mutedAt })}
+              >
+                <Icon name={activeConversation.mutedAt ? "mute" : "bell"} size={21} />
+              </button>
+              <div className="im-anchor" data-im-popover>
                 <button
-                  type="button"
-                  onClick={() => void shareListingCard()}
-                  className="action-secondary px-3 py-2 text-xs font-bold"
+                  className="im-icon"
+                  aria-label="Conversation options"
+                  title="Conversation options"
+                  aria-expanded={menu === "actions"}
+                  onClick={() => toggleMenu("actions")}
                 >
-                  Share listing card
+                  <Icon name="more" size={21} />
                 </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={() =>
-                  void togglePreference({ archived: !Boolean(activeConversation.archivedAt) })
-                }
-                className="action-secondary px-3 py-2 text-xs font-bold"
-              >
-                {activeConversation.archivedAt ? "Unarchive" : "Archive"}
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  void togglePreference({ muted: !Boolean(activeConversation.mutedAt) })
-                }
-                className="action-secondary px-3 py-2 text-xs font-bold"
-              >
-                {activeConversation.mutedAt ? "Unmute" : "Mute"}
-              </button>
-              {!activeConversation.blockedByMe && activeCounterpart && !isStaffRole(activeCounterpart.role) ? (
-                <button
-                  type="button"
-                  onClick={() => void blockCounterpart()}
-                  className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700"
-                >
-                  Block user
-                </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={() => void reportConversation()}
-                className="rounded-md border border-[var(--line)] bg-[var(--surface-strong)] px-3 py-2 text-xs font-bold text-[var(--muted)]"
-              >
-                Report
-              </button>
-            </div>
-          ) : null}
-        </div>
-
-        {activeConversation?.listing ? (
-          <div className="mt-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3.5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="flex items-start gap-3">
-                {activeConversation.listing.primaryImageUrl ? (
-                  <img
-                    src={activeConversation.listing.primaryImageUrl}
-                    alt={activeConversation.listing.title}
-                    className="h-20 w-20 rounded-md object-cover"
+                {menu === "actions" && (
+                  <div className="im-menu">
+                    {listing && (
+                      <button
+                        disabled={locked || isSending}
+                        onClick={() => {
+                          setMenu(null);
+                          void shareListingCard();
+                        }}
+                      >
+                        <Icon name="share" />
+                        Share listing card
+                      </button>
+                    )}
+                    <button
+                      onClick={() => preference({ archived: !activeConversation.archivedAt })}
+                    >
+                      <Icon name="archive" />
+                      {activeConversation.archivedAt ? "Unarchive" : "Archive"}
+                    </button>
+                    <button onClick={() => showModal({ kind: "report" })}>
+                      <Icon name="flag" />
+                      Report conversation
+                    </button>
+                    {!activeConversation.blockedByMe &&
+                      activeCounterpart &&
+                      !isStaffRole(activeCounterpart.role) && (
+                        <button className="im-danger" onClick={() => showModal({ kind: "block" })}>
+                          <Icon name="block" />
+                          Block user
+                        </button>
+                      )}
+                  </div>
+                )}
+              </div>
+            </header>
+            {listing && (
+              <div className="im-context">
+                <ListingSummary listing={listing} />
+                {listing.status !== "ACTIVE" && (
+                  <span className="im-state">{listing.status.toLowerCase()}</span>
+                )}
+                {canOffer && (
+                  <button
+                    className="im-outline"
+                    disabled={locked || isSending}
+                    aria-pressed={composerMode === "OFFER"}
+                    onClick={() => chooseMode(composerMode === "OFFER" ? "TEXT" : "OFFER")}
+                  >
+                    <Icon name="tag" size={16} />
+                    Make offer
+                  </button>
+                )}
+              </div>
+            )}
+            {search !== null && (
+              <div className="im-line im-filter">
+                <label className="im-search">
+                  <Icon name="search" />
+                  <input
+                    autoFocus
+                    placeholder="Search in this chat"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") setSearch(null);
+                    }}
                   />
-                ) : null}
-                <div>
-                  <p className="text-xs font-bold uppercase tracking-[0.16em] text-[var(--muted)]">
-                    Listing conversation
-                  </p>
-                  <h3 className="mt-2 text-lg font-black text-[var(--foreground)]">
-                    {activeConversation.listing.title}
-                  </h3>
-                  <p className="mt-1 text-sm text-[var(--muted)]">
-                    {activeConversation.listing.currency}{" "}
-                    {activeConversation.listing.price.toLocaleString()} ·{" "}
-                    {activeConversation.listing.categoryName}
-                  </p>
-                  <p className="mt-1 text-xs text-[var(--muted)]">
-                    {activeConversation.listing.location}
-                  </p>
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="rounded-md border border-[var(--line)] bg-[var(--surface-strong)] px-3 py-2 text-xs font-bold uppercase tracking-[0.14em] text-[var(--muted)]">
-                  {activeConversation.listing.status}
-                </span>
-                <Link
-                  href={`/listings/${activeConversation.listing.id}`}
-                  className="action-secondary px-3 py-2 text-sm font-bold"
+                  {results.length}
+                </label>
+                <button
+                  className="im-icon"
+                  aria-label="Close search"
+                  onClick={() => setSearch(null)}
                 >
-                  View listing
-                </Link>
+                  <Icon name="close" />
+                </button>
               </div>
-            </div>
-          </div>
-        ) : null}
-
-        {!activeConversation?.canSend && activeConversation?.sendDisabledReason ? (
-          <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-            {activeConversation.sendDisabledReason}
-          </div>
-        ) : null}
-
-        <div className="messages-thread mt-4 h-[30rem] space-y-3 overflow-y-auto rounded-xl border border-[var(--line)] bg-[var(--surface-strong)] p-3.5">
-          {messages.map((message) => {
-            const mine = message.senderId === currentUserId;
-            const isSystem = message.type === "SYSTEM";
-            const isDeleted = Boolean(message.deletedAt);
-            const isTemp = message.id.startsWith("temp-");
-            const canDeleteMine = mine && !isSystem && !isDeleted && !isTemp;
-            const allowDeleteForEveryone = canDeleteMine && canDeleteForEveryone(message, currentUserId);
-
-            return (
+            )}
+            <div className="im-canvas">
               <div
-                key={message.id}
-                className={`flex ${isSystem ? "justify-center" : mine ? "justify-end" : "justify-start"}`}
+                ref={thread}
+                className="im-thread"
+                role="log"
+                aria-label="Messages"
+                onScroll={(e) => {
+                  const node = e.currentTarget;
+                  follow.current = node.scrollHeight - node.clientHeight - node.scrollTop < 85;
+                  setAway(!follow.current);
+                }}
               >
-                <div
-                  className={`max-w-[80%] rounded-md px-4 py-3 text-sm shadow-sm ${
-                    isSystem
-                      ? "bg-transparent p-0 shadow-none"
-                      : isDeleted
-                        ? "border border-[var(--line)] bg-[var(--surface)] text-[var(--muted)]"
-                      : mine
-                        ? "bg-[var(--brand)] text-white"
-                        : "border border-[var(--line)] bg-[var(--surface)] text-[var(--foreground)]"
-                  }`}
-                >
-                  {renderMessageBody(message)}
-                  {!isSystem ? (
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-[11px] opacity-70">
-                      <span>
-                        {message.senderName} · {formatMessageTimestamp(message.createdAt)}
-                      </span>
-                      <div className="flex items-center gap-3">
-                        {mine ? (
-                          <>
-                            <span>
-                              {isDeleted
-                                ? "Deleted"
-                                : isTemp
-                                  ? "Sending…"
-                                  : message.readBy.some(
-                                        (receipt) => receipt.userId !== currentUserId
-                                      )
-                                    ? "Read"
-                                    : "Delivered"}
-                            </span>
-                            {canDeleteMine ? (
-                              <div className="relative">
+                {!results.length && (
+                  <div className="im-empty">
+                    <Icon name="chat" size={32} />
+                    {search ? "No matching messages" : "Start the conversation"}
+                  </div>
+                )}
+                {results.map((message, index) => {
+                  const mine = message.senderId === currentUserId;
+                  const system = message.type === "SYSTEM";
+                  const date = dayLabel(message.createdAt);
+                  const previous = results[index - 1];
+                  const showDate = !previous || dayLabel(previous.createdAt) !== date;
+                  const grouped =
+                    !showDate &&
+                    previous.type !== "SYSTEM" &&
+                    previous.senderId === message.senderId &&
+                    Date.parse(message.createdAt) - Date.parse(previous.createdAt) < 5 * 60_000;
+                  const pending = message.id.startsWith("temp-");
+                  const read = message.readBy.some((r) => r.userId !== currentUserId);
+                  const status = pending
+                    ? "Sending"
+                    : read
+                      ? "Read"
+                      : delivered.has(message.id)
+                        ? "Delivered"
+                        : "Sent";
+                  const rich =
+                    !message.deletedAt &&
+                    ["OFFER", "LISTING_CARD", "FILE", "IMAGE"].includes(message.type);
+                  return (
+                    <Fragment key={message.id}>
+                      {showDate && (
+                        <div className="im-day">
+                          <span>{date}</span>
+                        </div>
+                      )}
+                      {system ? (
+                        <div className="im-system">{message.body ?? "Conversation updated"}</div>
+                      ) : (
+                        <article className="im-row" data-mine={mine} data-grouped={grouped}>
+                          {!mine && !grouped && <Avatar person={activeCounterpart} />}
+                          <div className="im-stack">
+                            <div className="im-bubble" data-rich={rich}>
+                              {renderMessageBody(message)}
+                              <div className="im-meta">
+                                <time dateTime={message.createdAt}>
+                                  {formatMessageTimestamp(message.createdAt)}
+                                </time>
+                                {mine && !message.deletedAt && (
+                                  <span title={status} aria-label={status} data-read={read}>
+                                    {pending ? (
+                                      "Sending…"
+                                    ) : (
+                                      <Icon name={status === "Sent" ? "check" : "read"} size={16} />
+                                    )}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            {!pending && !message.deletedAt && (
+                              <div className="im-actions" data-im-popover>
                                 <button
-                                  type="button"
-                                  onClick={() =>
-                                    setOpenMessageMenuId((current) =>
-                                      current === message.id ? null : message.id
-                                    )
-                                  }
-                                  className="rounded px-2 py-1 font-semibold hover:bg-black/10 hover:text-current"
-                                  aria-label="Open message actions"
+                                  className="im-options"
+                                  aria-label="Message options"
+                                  aria-expanded={openMessageMenuId === message.id}
+                                  onClick={(event) => {
+                                    const top = thread.current?.getBoundingClientRect().top ?? 0;
+                                    setMenuBelow(
+                                      event.currentTarget.getBoundingClientRect().top - top < 105
+                                    );
+                                    setMenu(null);
+                                    setOpenMessageMenuId(
+                                      openMessageMenuId === message.id ? null : message.id
+                                    );
+                                  }}
                                 >
-                                  ⋯
+                                  <Icon name="more" size={16} />
                                 </button>
-                                {openMessageMenuId === message.id ? (
-                                  <div className="absolute right-0 top-full z-10 mt-2 min-w-40 rounded-md border border-[var(--line)] bg-[var(--surface)] p-1 text-left text-[12px] text-[var(--foreground)] shadow-lg">
-                                    <button
-                                      type="button"
-                                      onClick={() => void deleteMessage(message, "me")}
-                                      className="block w-full rounded px-3 py-2 text-left hover:bg-[var(--surface-strong)]"
-                                    >
+                                {openMessageMenuId === message.id && (
+                                  <div className="im-menu" data-below={menuBelow}>
+                                    <button onClick={() => void deleteMessage(message, "me")}>
                                       Delete for me
                                     </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => void deleteMessage(message, "everyone")}
-                                      disabled={!allowDeleteForEveryone}
-                                      className="block w-full rounded px-3 py-2 text-left hover:bg-[var(--surface-strong)] disabled:cursor-not-allowed disabled:text-[var(--muted)]"
-                                      title={
-                                        allowDeleteForEveryone
-                                          ? "Delete for everyone"
-                                          : "Delete for everyone is available for 15 minutes after sending"
-                                      }
-                                    >
-                                      Delete for everyone
-                                    </button>
+                                    {mine ? (
+                                      <button
+                                        disabled={!canDeleteForEveryone(message, currentUserId)}
+                                        title="Available for 15 minutes on unresolved messages"
+                                        onClick={() => void deleteMessage(message, "everyone")}
+                                      >
+                                        Delete for everyone
+                                      </button>
+                                    ) : (
+                                      <button
+                                        onClick={() =>
+                                          showModal({ kind: "message", id: message.id })
+                                        }
+                                      >
+                                        Report message
+                                      </button>
+                                    )}
                                   </div>
-                                ) : null}
+                                )}
                               </div>
-                            ) : null}
-                          </>
-                        ) : null}
-                        {!mine && message.type !== "SYSTEM" && !isDeleted ? (
+                            )}
+                          </div>
+                        </article>
+                      )}
+                    </Fragment>
+                  );
+                })}
+                {typingUser && <div className="im-typing">{typingUser} is typing…</div>}
+              </div>
+              {away && (
+                <button
+                  className="im-icon im-jump"
+                  aria-label="Jump to latest message"
+                  onClick={() => {
+                    if (thread.current) thread.current.scrollTop = thread.current.scrollHeight;
+                  }}
+                >
+                  <Icon name="down" />
+                </button>
+              )}
+            </div>
+            {error && (
+              <div role="status" className="im-note">
+                {error}
+                <button className="im-icon" aria-label="Dismiss" onClick={() => setError("")}>
+                  <Icon name="close" size={16} />
+                </button>
+              </div>
+            )}
+            {locked ? (
+              <div className="im-note">
+                <Icon name="block" />
+                {activeConversation.sendDisabledReason ?? "This conversation is read-only."}
+              </div>
+            ) : (
+              <form
+                className="im-compose"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!isSending) {
+                    setMenu(null);
+                    setSearch(null);
+                    follow.current = true;
+                    void sendComposerMessage();
+                  }
+                }}
+              >
+                {composerMode !== "TEXT" && (
+                  <div className="im-tray">
+                    {composerMode === "OFFER" ? (
+                      <>
+                        <Icon name="tag" />
+                        <input
+                          autoFocus
+                          placeholder="Offer amount"
+                          aria-label="Offer amount"
+                          inputMode="decimal"
+                          value={offerAmount}
+                          onChange={(e) => setOfferAmount(e.target.value)}
+                        />
+                        <input
+                          className="im-currency"
+                          placeholder="Currency"
+                          aria-label="Currency"
+                          maxLength={3}
+                          value={offerCurrency}
+                          onChange={(e) => setOfferCurrency(e.target.value.toUpperCase())}
+                        />
+                      </>
+                    ) : (
+                      <>
+                        <label className="im-choose">
+                          <Icon name="attach" size={17} />
+                          {attachment ? "Replace" : "Choose file"}
+                          <input
+                            type="file"
+                            className="sr-only"
+                            aria-label="Attach image or PDF"
+                            accept="image/jpeg,image/png,image/webp,application/pdf"
+                            disabled={isSending}
+                            onChange={(e) => {
+                              setAttachment(e.target.files?.[0] ?? null);
+                              setImageUrl("");
+                            }}
+                          />
+                        </label>
+                        {attachment ? (
+                          <span>{attachment.name}</span>
+                        ) : (
+                          <input
+                            placeholder="or paste an HTTPS image URL"
+                            aria-label="Image URL"
+                            value={imageUrl}
+                            onChange={(e) => setImageUrl(e.target.value)}
+                          />
+                        )}
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      className="im-icon"
+                      aria-label="Cancel and return to text"
+                      onClick={() => chooseMode("TEXT")}
+                    >
+                      <Icon name="close" />
+                    </button>
+                  </div>
+                )}
+                {composerMode === "IMAGE" && !attachment && (
+                  <p className="im-hint">JPEG, PNG or WebP up to 10 MB · PDF up to 512 KB</p>
+                )}
+                <div className="im-write">
+                  <button
+                    type="button"
+                    className="im-icon"
+                    aria-label="Attachments"
+                    title="Attach image or PDF"
+                    disabled={isSending}
+                    aria-pressed={composerMode === "IMAGE"}
+                    onClick={() => chooseMode(composerMode === "IMAGE" ? "TEXT" : "IMAGE")}
+                  >
+                    <Icon name="attach" size={21} />
+                  </button>
+                  <textarea
+                    rows={1}
+                    maxLength={4000}
+                    ref={input}
+                    aria-label="Message"
+                    placeholder={
+                      composerMode === "OFFER"
+                        ? "Add a note (optional)"
+                        : composerMode === "IMAGE"
+                          ? "Add a caption (optional)"
+                          : "Type a message…"
+                    }
+                    value={draft}
+                    onChange={(e) => handleDraftChange(e.target.value)}
+                    readOnly={isSending}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        e.currentTarget.form?.requestSubmit();
+                      }
+                    }}
+                  />
+                  <div className="im-anchor" data-im-popover>
+                    <button
+                      type="button"
+                      className="im-icon"
+                      title="Emoji"
+                      aria-label="Emoji"
+                      disabled={isSending}
+                      aria-expanded={menu === "emoji"}
+                      onClick={() => toggleMenu("emoji")}
+                    >
+                      <Icon name="smile" size={22} />
+                    </button>
+                    {menu === "emoji" && (
+                      <div className="im-menu im-emoji">
+                        {[
+                          "😊",
+                          "👍",
+                          "👋",
+                          "🙏",
+                          "❤️",
+                          "😄",
+                          "🤝",
+                          "✅",
+                          "🎉",
+                          "👌",
+                          "😅",
+                          "🤔",
+                        ].map((emoji) => (
                           <button
                             type="button"
-                            onClick={() => void reportMessage(message.id)}
-                            className="font-semibold underline-offset-2 hover:underline"
+                            key={emoji}
+                            onClick={() => {
+                              if ((draft + emoji).length <= 4000) handleDraftChange(draft + emoji);
+                              setMenu(null);
+                              input.current?.focus();
+                            }}
                           >
-                            Report
+                            {emoji}
                           </button>
-                        ) : null}
+                        ))}
                       </div>
-                    </div>
-                  ) : null}
+                    )}
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={isSending || (composerMode === "TEXT" && !draft.trim())}
+                    className="im-primary im-send"
+                    title="Send"
+                    aria-label={composerMode === "OFFER" ? "Send offer" : "Send"}
+                  >
+                    {composerMode === "OFFER" && <span>Send offer</span>}
+                    <Icon name="send" size={19} />
+                  </button>
                 </div>
-              </div>
-            );
-          })}
-          {typingUser ? (
-            <div className="text-xs font-semibold text-[var(--muted)]">
-              {typingUser} is typing...
-            </div>
-          ) : null}
-          {isLoadingConversations ? (
-            <div className="messages-placeholder rounded-xl border border-dashed border-[var(--line)] bg-[var(--surface)] px-4 py-7 text-sm text-[var(--muted)]">
-              Loading messages...
-            </div>
-          ) : !messages.length ? (
-            <div className="messages-placeholder rounded-xl border border-dashed border-[var(--line)] bg-[var(--surface)] px-4 py-7 text-sm text-[var(--muted)]">
-              Open a listing and start a conversation.
-            </div>
-          ) : null}
-        </div>
-
-        {error ? <p className="mt-3 text-sm text-red-700">{error}</p> : null}
-        {lastOwnMessage ? (
-          <p className="mt-3 text-xs font-medium text-[var(--muted)]">
-            Latest message status:{" "}
-            {lastOwnMessageRead ? "Read" : lastOwnMessage.id.startsWith("temp-") ? "Sending" : "Delivered"}
-          </p>
-        ) : null}
-
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => setComposerMode("TEXT")}
-            className={`rounded-md px-3 py-2 text-xs font-bold ${
-              composerMode === "TEXT"
-                ? "bg-[var(--brand)] text-white"
-                : "border border-[var(--line)] bg-[var(--surface-strong)] text-[var(--muted)]"
-            }`}
-          >
-            Text
-          </button>
-          {activeConversation?.listing ? (
-            <button
-              type="button"
-              onClick={() => {
-                setComposerMode("OFFER");
-                setOfferCurrency(activeConversation.listing?.currency ?? "AED");
-              }}
-              className={`rounded-md px-3 py-2 text-xs font-bold ${
-                composerMode === "OFFER"
-                  ? "bg-[var(--brand)] text-white"
-                  : "border border-[var(--line)] bg-[var(--surface-strong)] text-[var(--muted)]"
-              }`}
-            >
-              Offer
-            </button>
-          ) : null}
-          <button
-            type="button"
-            onClick={() => setComposerMode("IMAGE")}
-            className={`rounded-md px-3 py-2 text-xs font-bold ${
-              composerMode === "IMAGE"
-                ? "bg-[var(--brand)] text-white"
-                : "border border-[var(--line)] bg-[var(--surface-strong)] text-[var(--muted)]"
-            }`}
-          >
-            Image URL
-          </button>
-        </div>
-
-        {composerMode === "OFFER" ? (
-          <div className="mt-3 grid gap-3 sm:grid-cols-[1fr_10rem]">
-            <input
-              value={offerAmount}
-              onChange={(event) => setOfferAmount(event.target.value)}
-              className="surface-input px-3 py-2 text-sm"
-              placeholder="Offer amount"
-              inputMode="decimal"
-            />
-            <input
-              value={offerCurrency}
-              onChange={(event) => setOfferCurrency(event.target.value)}
-              className="surface-input px-3 py-2 text-sm uppercase"
-              placeholder="Currency"
-            />
+              </form>
+            )}
+          </>
+        ) : (
+          <div className="im-empty">
+            <Icon name="chat" size={40} />
+            <strong>
+              {isLoadingConversations ? "Loading messages…" : "Select a conversation"}
+            </strong>
+            {!isLoadingConversations && <Link href="/">Browse listings</Link>}
           </div>
-        ) : null}
-
-        {composerMode === "IMAGE" ? (
-          <div className="mt-3">
-            <input
-              value={imageUrl}
-              onChange={(event) => setImageUrl(event.target.value)}
-              className="surface-input w-full px-3 py-2 text-sm"
-              placeholder="https://example.com/image.jpg"
-            />
-          </div>
-        ) : null}
-
-        <div className="messages-composer mt-3 flex gap-2">
-          <input
-            value={draft}
-            onChange={(event) => handleDraftChange(event.target.value)}
-            className="surface-input flex-1 px-3 py-2 text-sm"
-            placeholder={
-              composerMode === "OFFER"
-                ? "Optional note for your offer"
-                : composerMode === "IMAGE"
-                  ? "Optional caption"
-                  : "Type a message"
-            }
-            disabled={!activeConversation || !activeConversation.canSend || isSending}
-          />
-          <button
-            type="button"
-            onClick={() => void sendComposerMessage()}
-            disabled={!activeConversation || !activeConversation.canSend || isSending}
-            className="action-primary px-4 py-2 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {isSending ? "Sending..." : composerMode === "OFFER" ? "Send offer" : "Send"}
-          </button>
-        </div>
+        )}
       </section>
+      <dialog
+        ref={dialog}
+        className="im-dialog"
+        aria-label={modal?.kind === "image" ? "Image preview" : "Conversation action"}
+        onClose={() => setModal(null)}
+      >
+        {modal &&
+          (modal.kind === "image" ? (
+            <>
+              <button
+                aria-label="Close preview"
+                className="im-icon"
+                onClick={() => dialog.current?.close()}
+              >
+                <Icon name="close" />
+              </button>
+              <img src={modal.url} alt={modal.alt} referrerPolicy="no-referrer" />
+            </>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const reason = String(new FormData(e.currentTarget).get("reason") ?? "").trim();
+                if (modal.kind !== "block" && reason.length < 3) return;
+                dialog.current?.close();
+                if (modal.kind === "block") void blockCounterpart(reason);
+                else if (modal.kind === "message" && modal.id) void reportMessage(modal.id, reason);
+                else void reportConversation(reason);
+              }}
+            >
+              <h2>
+                {modal.kind === "block"
+                  ? "Block " + activeCounterpart?.displayName + "?"
+                  : modal.kind === "message"
+                    ? "Report message"
+                    : "Report conversation"}
+              </h2>
+              <p>
+                {modal.kind === "block"
+                  ? "Both of you will be unable to send messages or offers across all listings. Chat history stays available."
+                  : "Tell the support team what happened so they can review your report."}
+              </p>
+              <input
+                aria-label="Reason"
+                name="reason"
+                placeholder={modal.kind === "block" ? "Reason (optional)" : "Reason for reporting"}
+                required={modal.kind !== "block"}
+                pattern={modal.kind === "block" ? undefined : ".*\\S.*\\S.*\\S.*"}
+                maxLength={120}
+              />
+              <div className="im-line">
+                <button
+                  type="button"
+                  className="im-outline"
+                  onClick={() => dialog.current?.close()}
+                >
+                  Cancel
+                </button>
+                <button className="im-primary" type="submit">
+                  {modal.kind === "block" ? "Block user" : "Submit report"}
+                </button>
+              </div>
+            </form>
+          ))}
+      </dialog>
     </div>
   );
 }

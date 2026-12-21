@@ -21,7 +21,7 @@ export default async function SellPage() {
   return (
     <div className="page grid gap-6">
       {approvedSeller ? (
-        <SellWizard categories={categories} />
+        <SellWizard key={user.id} owner={user.id} categories={categories} />
       ) : (
         <SellerOnboardingPanel
           envelope={sellerProfileEnvelope}

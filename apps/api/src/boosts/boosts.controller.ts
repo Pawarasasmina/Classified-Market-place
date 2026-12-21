@@ -21,6 +21,10 @@ import { CreateBoostDto } from './dto/create-boost.dto';
 import { QueryBoostsDto } from './dto/query-boosts.dto';
 import { UpdateBoostPackageDto } from './dto/update-boost-package.dto';
 
+import { IsInt, Max, Min } from 'class-validator';
+class SlotLimitDto {
+  @IsInt() @Min(1) @Max(1000) slots!: number;
+}
 @Controller()
 export class BoostsController {
   constructor(private readonly boostsService: BoostsService) {}
@@ -59,6 +63,15 @@ export class BoostsController {
     return this.boostsService.listPackagesForListing(listingId);
   }
 
+  @Post('boosts/:id/payment/dev-fail')
+  @UseGuards(JwtAuthGuard)
+  simulateFailure(
+    @CurrentUser() user: { id: string },
+    @Param('id') id: string,
+  ) {
+    return this.boostsService.simulateFailure(user.id, id);
+  }
+
   @Post('boosts/:id/payment/succeed')
   @UseGuards(JwtAuthGuard)
   markPaymentSucceeded(
@@ -92,6 +105,27 @@ export class BoostsController {
   @Roles(...rolesForPermission('BOOSTS_WRITE'))
   expireEndedBoosts() {
     return this.boostsService.expireEndedBoosts();
+  }
+
+  @Post('admin/boosts/:id/expire')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...rolesForPermission('BOOSTS_WRITE'))
+  expire(@Param('id') id: string) {
+    return this.boostsService.expireEndedBoosts(id);
+  }
+
+  @Get('admin/boost-slots')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...rolesForPermission('BOOSTS_READ'))
+  slots() {
+    return this.boostsService.slotRules();
+  }
+
+  @Patch('admin/boost-slots/:categoryId')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...rolesForPermission('BOOSTS_WRITE'))
+  setSlots(@Param('categoryId') id: string, @Body() dto: SlotLimitDto) {
+    return this.boostsService.setSlots(id, dto.slots);
   }
 
   @Get('admin/boost-packages')
