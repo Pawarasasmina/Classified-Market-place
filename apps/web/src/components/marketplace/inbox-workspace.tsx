@@ -4,6 +4,7 @@ import Link from "next/link";
 import "./inbox.css";
 import { Avatar, Icon, ListingSummary, dayLabel } from "./inbox-elements";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { io, type Socket } from "socket.io-client";
 import {
   type ChatAdminReports,
@@ -238,7 +239,9 @@ export function InboxWorkspace({
   selectedListingId,
   selectedParticipantId,
 }: InboxWorkspaceProps) {
-  const [conversationBuckets, setConversationBuckets] = useState<ChatBuckets>(EMPTY_BUCKETS);
+  const router = useRouter();
+  const [conversationBuckets, setConversationBuckets] =
+    useState<ChatBuckets>(EMPTY_BUCKETS);
   const [inboxView, setInboxView] = useState<InboxView>("active");
   const [activeConversationId, setActiveConversationId] = useState<string | null>(
     selectedConversationId
@@ -471,6 +474,9 @@ export function InboxWorkspace({
       tryAllTransports: true,
     });
     socketRef.current = socket;
+    socket.on("disconnect", (reason) => {
+      if (reason === "io server disconnect") router.refresh();
+    });
 
     let revision = 0;
     let refreshing = false;
@@ -723,6 +729,7 @@ export function InboxWorkspace({
     currentUserId,
     markConversationRead,
     patchConversation,
+    router,
     stopTyping,
   ]);
 

@@ -81,11 +81,18 @@ export class AuditLogsInterceptor implements NestInterceptor {
   }
 
   private shouldAudit(request: AuditRequest) {
+    const path = this.getPath(request);
+
+    if (
+      request.method === 'GET' &&
+      path.startsWith('/admin/reports/') &&
+      request.user?.id
+    ) {
+      return true;
+    }
     if (!auditedMethods.has(request.method)) {
       return false;
     }
-
-    const path = this.getPath(request);
 
     if (path.startsWith('/admin/audit-logs')) {
       return false;
@@ -105,6 +112,7 @@ export class AuditLogsInterceptor implements NestInterceptor {
     },
   ) {
     const path = this.getPath(request);
+    const accountDeletion = request.method === 'DELETE' && path === '/users/me';
     const responseSummary =
       result.responseBody === undefined
         ? undefined
@@ -119,11 +127,11 @@ export class AuditLogsInterceptor implements NestInterceptor {
       path,
       statusCode: result.statusCode,
       success: result.success,
-      ipAddress: getClientIp(request),
-      userAgent: request.get('user-agent') ?? null,
-      requestBody: sanitizeForAudit(request.body),
-      requestParams: sanitizeForAudit(request.params),
-      requestQuery: sanitizeForAudit(request.query),
+      ipAddress: accountDeletion ? null : getClientIp(request),
+      userAgent: accountDeletion ? null : (request.get('user-agent') ?? null),
+      requestBody: accountDeletion ? null : sanitizeForAudit(request.body),
+      requestParams: accountDeletion ? null : sanitizeForAudit(request.params),
+      requestQuery: accountDeletion ? null : sanitizeForAudit(request.query),
       responseSummary,
       errorMessage: result.errorMessage,
       durationMs: result.durationMs,
@@ -323,7 +331,11 @@ function sanitizeForAudit(value: unknown, key?: string, depth = 0): unknown {
   }
 
   if (!isRecord(value)) {
-    return String(value);
+    return typeof value === 'bigint' ||
+      typeof value === 'symbol' ||
+      typeof value === 'function'
+      ? String(value)
+      : '[Unsupported value]';
   }
 
   return Object.fromEntries(
@@ -378,6 +390,7 @@ function summarizeResponse(value: unknown) {
     'listingId',
     'transactionId',
     'reportId',
+    'reportType',
   ];
   const summary = Object.fromEntries(
     summaryKeys
@@ -387,6 +400,18 @@ function summarizeResponse(value: unknown) {
 
   if (isRecord(value.user) && typeof value.user.id === 'string') {
     summary.userId = value.user.id;
+  }
+
+  if (isRecord(value.delivery) && typeof value.delivery.enabled === 'boolean') {
+    summary.delivery = {
+      enabled: value.delivery.enabled,
+      acceptedCount: Array.isArray(value.delivery.accepted)
+        ? value.delivery.accepted.length
+        : 0,
+      rejectedCount: Array.isArray(value.delivery.rejected)
+        ? value.delivery.rejected.length
+        : 0,
+    };
   }
 
   return {

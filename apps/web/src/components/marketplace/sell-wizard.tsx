@@ -14,11 +14,13 @@ import {
 } from "react";
 import {
   createListingAction,
+  getListingQuotaAction,
   saveListingDraftAction,
 } from "@/app/(main)/actions";
 import { LocationPicker } from "@/components/marketplace/location-picker";
 import {
   type AttributeField,
+  type ApiListingQuota,
   type FormActionState,
   type MarketplaceCategory,
 } from "@/lib/marketplace";
@@ -279,6 +281,14 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
   const stepIndex = draft.stepIndex ?? 0;
   const setStepIndex = (index: number) => updateDraft({ stepIndex: index });
   const submittedFingerprint = useRef("");
+  const [quotaResult, setQuotaResult] = useState<{ slug: string; quota: ApiListingQuota | null; message: string | null } | null>(null);
+  useEffect(() => {
+    let active = true;
+    void getListingQuotaAction(draft.categorySlug).then((result) => {
+      if (active) setQuotaResult({ slug: draft.categorySlug, ...result });
+    });
+    return () => { active = false; };
+  }, [draft.categorySlug]);
   const [stepMessage, setStepMessage] = useState<string | null>(null);
   const [draggingImageId, setDraggingImageId] = useState<string | null>(null);
   const [isPhotoDropActive, setIsPhotoDropActive] = useState(false);
@@ -585,6 +595,16 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
 
   return (
     <>
+      <section className="panel grid gap-2 text-sm" aria-live="polite">
+        <h2 className="font-bold">Your effective listing rule</h2>
+        {!quotaResult || quotaResult.slug !== draft.categorySlug ? <p>Loading category rules…</p> : quotaResult.quota ? <>
+          <p>{quotaResult.quota.tierName} · {quotaResult.quota.freeListingRemaining} of {quotaResult.quota.freeListingAllowance} free slots remaining in this category pool.</p>
+          <p>Next submission: {quotaResult.quota.listingFeeCurrency} {quotaResult.quota.effectiveFeeAmount}. After free slots: {quotaResult.quota.listingFeeCurrency} {quotaResult.quota.listingFeeAmount}.</p>
+          <p>Pending: {quotaResult.quota.pendingListingCount} / {quotaResult.quota.pendingListingLimit ?? "Unlimited"}. Active: {quotaResult.quota.activeListingCount} / {quotaResult.quota.activeListingLimit ?? "Unlimited"}.</p>
+          <p>Monthly free slots reset on {quotaResult.quota.resetsAt?.slice(0, 10)} at 00:00 UTC. Inherited categories share the same pool. Availability is checked again when you submit.</p>
+          {quotaResult.quota.canSubmit === false ? <p className="font-bold text-red-700">Your listing cap has been reached. Wait for review or upgrade your seller tier.</p> : null}
+        </> : <p>{quotaResult.message}</p>}
+      </section>
       <form
         id="listing-draft-form"
         ref={draftFormRef}

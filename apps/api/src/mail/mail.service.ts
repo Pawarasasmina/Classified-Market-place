@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import nodemailer, { type Transporter } from 'nodemailer';
 import type Mail from 'nodemailer/lib/mailer';
+import type SMTPTransport from 'nodemailer/lib/smtp-transport';
 
 type SendAuthEmailInput = {
   to: string;
@@ -29,6 +30,7 @@ export type MailDeliveryResult = {
   messageId?: string;
   accepted: string[];
   rejected: string[];
+  provider?: 'resend';
 };
 
 @Injectable()
@@ -55,7 +57,11 @@ export class MailService {
         html: this.renderHtml(input),
       });
 
-      return result.enabled && result.rejected.length === 0;
+      return (
+        result.enabled &&
+        result.accepted.length > 0 &&
+        result.rejected.length === 0
+      );
     } catch (error) {
       this.logger.error(
         `Failed to send email to ${input.to}`,
@@ -89,7 +95,11 @@ export class MailService {
       };
     }
 
-    const result = await this.getTransporter().sendMail({
+    if (this.getProvider() === 'resend') {
+      return this.sendWithResend(input, recipients);
+    }
+
+    const result = (await this.getTransporter().sendMail({
       from: this.getFromAddress(),
       to: recipients,
       subject: input.subject,
@@ -99,7 +109,7 @@ export class MailService {
       bcc: input.bcc,
       replyTo: input.replyTo ?? this.getOptionalString('MAIL_REPLY_TO'),
       attachments: input.attachments,
-    });
+    })) as SMTPTransport.SentMessageInfo;
 
     return {
       enabled: true,
@@ -112,6 +122,17 @@ export class MailService {
   async verifyConnection() {
     if (!this.getBoolean('MAIL_ENABLED', this.hasMailConfig())) {
       return { enabled: false, verified: false };
+    }
+
+    if (this.getProvider() === 'resend') {
+      this.getResendConfiguration();
+      return {
+        enabled: true,
+        verified: false,
+        provider: 'resend',
+        message:
+          'Resend configuration is present. A real send is required to verify provider acceptance.',
+      };
     }
 
     await this.getTransporter().verify();
@@ -160,6 +181,15 @@ export class MailService {
   }
 
   private hasMailConfig() {
+    if (this.getProvider() === 'resend') {
+      return (
+        this.isConfigured(this.getOptionalString('RESEND_API_KEY')) &&
+        this.isConfigured(
+          this.getOptionalString('EMAIL_FROM') ??
+            this.getOptionalString('MAIL_FROM_ADDRESS'),
+        )
+      );
+    }
     const host =
       this.getOptionalString('MAIL_HOST') ??
       this.getOptionalString('SMTP_HOST');
@@ -171,6 +201,112 @@ export class MailService {
       this.getOptionalString('SMTP_PASS');
 
     return [host, user, pass].every((value) => this.isConfigured(value));
+  }
+
+  private getProvider() {
+    const provider =
+      this.getOptionalString('MAIL_PROVIDER')?.toLowerCase() ??
+      (this.isConfigured(this.getOptionalString('RESEND_API_KEY'))
+        ? 'resend'
+        : 'smtp');
+    if (provider !== 'smtp' && provider !== 'resend')
+      throw new Error('MAIL_PROVIDER must be smtp or resend');
+    return provider;
+  }
+
+  private getResendConfiguration() {
+    const apiKey = this.getOptionalString('RESEND_API_KEY');
+    const emailFrom = this.getOptionalString('EMAIL_FROM');
+    const address = this.getOptionalString('MAIL_FROM_ADDRESS');
+    const name =
+      this.getOptionalString('MAIL_FROM_NAME') ?? 'Classified Marketplace';
+    const from = emailFrom ?? (address ? `${name} <${address}>` : undefined);
+    if (!this.isConfigured(apiKey))
+      throw new Error('RESEND_API_KEY is required for Resend delivery');
+    if (!from || /@[^\s>]*\.local\b/i.test(from))
+      throw new Error(
+        'EMAIL_FROM or MAIL_FROM_ADDRESS must be an authorized real sender for Resend delivery',
+      );
+    return { apiKey: apiKey!, from };
+  }
+
+  private async sendWithResend(
+    input: SendMailInput,
+    recipients: string[],
+  ): Promise<MailDeliveryResult> {
+    const { apiKey, from } = this.getResendConfiguration();
+    const attachments = input.attachments?.map((attachment) => {
+      if (
+        !attachment.filename ||
+        attachment.path ||
+        attachment.raw ||
+        (typeof attachment.content !== 'string' &&
+          !Buffer.isBuffer(attachment.content))
+      ) {
+        throw new Error(
+          'Resend attachments require a filename and in-memory string or Buffer content',
+        );
+      }
+      const content = Buffer.isBuffer(attachment.content)
+        ? attachment.content
+        : Buffer.from(
+            attachment.content,
+            (attachment.encoding ?? 'utf8') as BufferEncoding,
+          );
+      return {
+        filename: attachment.filename,
+        content: content.toString('base64'),
+        ...(attachment.cid ? { content_id: attachment.cid } : {}),
+      };
+    });
+    const requestedTimeout = this.getNumber(
+      'MAIL_TIMEOUT_MS',
+      'EMAIL_TIMEOUT_MS',
+      10000,
+    );
+    const timeout = Math.min(60000, Math.max(1000, requestedTimeout));
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from,
+        to: recipients,
+        subject: input.subject,
+        text: input.text,
+        html: input.html,
+        cc: input.cc,
+        bcc: input.bcc,
+        reply_to: input.replyTo ?? this.getOptionalString('MAIL_REPLY_TO'),
+        attachments,
+      }),
+      signal: AbortSignal.timeout(timeout),
+    });
+    // Provider responses can contain addresses or message content; do not log their body.
+    const payload: unknown = await response.json().catch(() => null);
+    if (!response.ok)
+      throw new Error(
+        `Resend rejected email (${response.status}). Check the API key, verified sender domain, recipient restrictions and provider dashboard.`,
+      );
+    if (
+      !payload ||
+      typeof payload !== 'object' ||
+      !('id' in payload) ||
+      typeof payload.id !== 'string' ||
+      !payload.id.trim()
+    )
+      throw new Error(
+        'Resend did not return an email ID; delivery acceptance is unconfirmed',
+      );
+    return {
+      enabled: true,
+      provider: 'resend',
+      messageId: payload.id,
+      accepted: recipients,
+      rejected: [],
+    };
   }
 
   private isConfigured(value: string | undefined) {

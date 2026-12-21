@@ -1023,6 +1023,8 @@ export type ApiBoostRevenueReport = {
   };
   commerce: {
     revenue: number;
+    attributedRevenue?: number;
+    unattributedRevenue?: number;
     pendingRevenue: number;
     refundedRevenue: number;
     ledgerDebits: number;
@@ -1256,6 +1258,7 @@ export type ApiListingAnalytics = {
 };
 
 export type ApiListing = {
+  feeDecision?: ApiListingFeeDecision;
   id: string;
   title: string;
   description: string;
@@ -1298,7 +1301,29 @@ export type ApiListing = {
   analytics?: ApiListingAnalytics;
 };
 
+export type ApiListingFeeDecision = {
+  status: "AWAITING_APPROVAL" | "REJECTED" | "FREE" | "PAYMENT_REQUIRED" | "PAID";
+  requiresCheckout: boolean;
+  amount: string;
+  currency: string;
+  transactionId: string | null;
+  checkoutPath: string | null;
+  availableMethods: string[];
+};
+
 export type ApiListingQuota = {
+  categoryId?: string | null;
+  tierName?: string;
+  ruleSources?: Record<string, string | null>;
+  activeListingLimit?: number | null;
+  pendingListingLimit?: number | null;
+  activeListingCount?: number;
+  pendingListingCount?: number;
+  effectiveFeeAmount?: string;
+  canSubmit?: boolean;
+  resetTimezone?: string;
+  periodStartsAt?: string;
+  resetsAt?: string;
   freeListingAllowance: number;
   freeListingUsed: number;
   freeListingRemaining: number;
@@ -1373,6 +1398,7 @@ export type MarketplaceAdvertisementBanner = {
 };
 
 export type MarketplaceListing = {
+  feeDecision?: ApiListingFeeDecision;
   id: string;
   categoryId: string;
   parentCategoryId?: string | null;
@@ -2240,6 +2266,7 @@ export function mapListing(listing: ApiListing): MarketplaceListing {
   };
 
   return {
+    feeDecision: listing.feeDecision,
     id: listing.id,
     categoryId: listing.categoryId,
     parentCategoryId: listing.category?.parentId ?? null,
@@ -2285,13 +2312,16 @@ export function mapListing(listing: ApiListing): MarketplaceListing {
     sellerId: listing.sellerId,
     sellerDisplayName: listing.seller?.displayName,
     sellerVerified: Boolean(
-      listing.seller?.sellerProfile?.verifiedSellerStatus === "VERIFIED" ||
-        listing.seller?.phoneVerified ||
-        listing.seller?.emailVerified,
+      listing.seller?.sellerProfile?.status === "APPROVED" &&
+      listing.seller?.sellerProfile?.verifiedSellerStatus === "VERIFIED",
     ),
     sellerVerifiedSellerStatus:
       listing.seller?.sellerProfile?.verifiedSellerStatus ?? null,
-    sellerBadges: listing.seller?.sellerProfile?.badgeAssignments ?? [],
+    sellerBadges: listing.seller?.sellerProfile?.status === "APPROVED"
+      ? (listing.seller.sellerProfile.badgeAssignments ?? []).filter((assignment) =>
+          assignment.badgeType.isActive && !assignment.badgeType.isHidden &&
+          (!assignment.expiresAt || new Date(assignment.expiresAt).getTime() > Date.now()))
+      : [],
     sellerPriorityTier: listing.seller?.sellerPriorityTier ?? "NONE",
     sellerJoinedLabel: listing.seller
       ? formatJoinedLabel(listing.seller.createdAt)
@@ -2436,7 +2466,7 @@ export function mapSeller(
       location: user.location,
       fallbackLabel: "Location not added",
     }),
-    verified: user.verifiedSellerStatus === "VERIFIED",
+    verified: user.profileStatus === "APPROVED" && user.verifiedSellerStatus === "VERIFIED",
     profileStatus: user.profileStatus ?? null,
     verifiedSellerStatus: user.verifiedSellerStatus ?? null,
     badges: user.badges ?? [],

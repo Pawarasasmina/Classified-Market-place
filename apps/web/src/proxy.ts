@@ -20,11 +20,12 @@ function renew(token: string) {
 }
 
 export async function proxy(request: NextRequest) {
+  request.headers.set("x-marketplace-path", request.nextUrl.pathname + request.nextUrl.search);
   const refresh = request.cookies.get(refreshTokenCookieName)?.value;
-  if (!refresh) return NextResponse.next();
+  if (!refresh) return NextResponse.next({ request: { headers: request.headers } });
   const access = request.cookies.get(accessTokenCookieName)?.value;
   const expires = access ? accessExpiresAt(access) : 0;
-  if (expires > Date.now() + renewBeforeMs) return NextResponse.next();
+  if (expires > Date.now() + renewBeforeMs) return NextResponse.next({ request: { headers: request.headers } });
 
   try {
     const tokens = await renew(refresh);
@@ -46,7 +47,7 @@ export async function proxy(request: NextRequest) {
       // A late failed request must not erase a newer pair set by another tab.
       return NextResponse.next({ request: { headers: request.headers } });
     }
-    if (expires > Date.now()) return NextResponse.next();
+    if (expires > Date.now()) return NextResponse.next({ request: { headers: request.headers } });
     return new NextResponse("The marketplace is temporarily unavailable. Please retry shortly.", {
       status: 503,
       headers: { "Retry-After": "5", "Cache-Control": "no-store" },
@@ -55,5 +56,5 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/|favicon.ico|robots.txt|sitemap.xml|.*\\.[^/]+$).*)"],
+  matcher: ["/((?!api/auth/refresh|_next/|favicon.ico|robots.txt|sitemap.xml|.*\\.[^/]+$).*)"],
 };

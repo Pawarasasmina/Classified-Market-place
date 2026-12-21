@@ -10,7 +10,7 @@ export function SellerReviews({
   title?: string;
   emptyMessage?: string;
 }) {
-  const writtenReviews = reviews.filter((review) => review.review);
+  const writtenReviews = reviews.filter((review) => review.review && review.reviewStatus === "APPROVED");
 
   return (
     <section className="panel p-5">

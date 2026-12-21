@@ -1,5 +1,7 @@
 import 'reflect-metadata';
 import { RequestMethod } from '@nestjs/common';
+import type { ExecutionContext } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import {
   GUARDS_METADATA,
   METHOD_METADATA,
@@ -15,6 +17,7 @@ import { ReportsController } from './reports.controller';
 
 describe('ReportsController', () => {
   let service: {
+    getFinanceReconciliation: jest.Mock;
     createListingReport: jest.Mock;
     getActiveListingsReport: jest.Mock;
     getAdminMonitoring: jest.Mock;
@@ -34,6 +37,7 @@ describe('ReportsController', () => {
 
   beforeEach(() => {
     service = {
+      getFinanceReconciliation: jest.fn(),
       createListingReport: jest.fn(),
       getActiveListingsReport: jest.fn(),
       getAdminMonitoring: jest.fn(),
@@ -211,6 +215,8 @@ describe('ReportsController', () => {
   });
 
   it('exposes the report email route as a permission-gated POST endpoint', () => {
+    // Metadata must be inspected on the original, unbound method.
+    // eslint-disable-next-line @typescript-eslint/unbound-method
     const handler = ReportsController.prototype.sendAdminReportEmail;
 
     expect(Reflect.getMetadata(PATH_METADATA, handler)).toBe(
@@ -226,6 +232,42 @@ describe('ReportsController', () => {
     expect(Reflect.getMetadata(ROLES_KEY, handler)).toEqual(
       rolesForPermission('REPORTS_EMAIL'),
     );
+  });
+
+  it('rejects restricted roles on the actual reconciliation route metadata', () => {
+    // eslint-disable-next-line @typescript-eslint/unbound-method
+    const handler = ReportsController.prototype.getFinanceReconciliation;
+    expect(Reflect.getMetadata(PATH_METADATA, handler)).toBe(
+      'admin/reports/reconciliation',
+    );
+    expect(Reflect.getMetadata(GUARDS_METADATA, handler)).toEqual([RolesGuard]);
+    const guard = new RolesGuard(new Reflector());
+    for (const role of [
+      'USER',
+      'SUPPORT',
+      'MODERATOR',
+      'CATALOG_MANAGER',
+      'UNKNOWN',
+    ]) {
+      const context = {
+        getHandler: () => handler,
+        getClass: () => ReportsController,
+        switchToHttp: () => ({ getRequest: () => ({ user: { role } }) }),
+      } as unknown as ExecutionContext;
+      expect(() => guard.canActivate(context)).toThrow(
+        'Insufficient permissions',
+      );
+    }
+    for (const role of ['ADMIN', 'FINANCE_MANAGER', 'ANALYST']) {
+      const context = {
+        getHandler: () => handler,
+        getClass: () => ReportsController,
+        switchToHttp: () => ({ getRequest: () => ({ user: { role } }) }),
+      } as unknown as ExecutionContext;
+      expect(guard.canActivate(context)).toBe(true);
+    }
+    controller.getFinanceReconciliation({ days: 7 });
+    expect(service.getFinanceReconciliation).toHaveBeenCalledWith({ days: 7 });
   });
 
   it('passes admin listing report updates to the service', () => {

@@ -151,6 +151,7 @@ export class SearchService {
     const visible = await this.prisma.listing.findMany({
       where: {
         ...publicListingWhere(),
+        seller: { deactivatedAt: null },
         id: { in: hits.flatMap((hit) => (hit.id ? [hit.id] : [])) },
       },
       select: { id: true },
@@ -366,11 +367,12 @@ export class SearchService {
       const query = buildUsersSearchQuery(dto);
       const response =
         await this.elasticsearchService.search<UserSearchDocument>(query);
-      const data = await this.visibleUsers(
+      const visible = await this.visibleUsers(
         response.hits.hits.map((hit) =>
           this.normalizeUserHit(hit._source, hit._id, hit._score),
         ),
       );
+      const data = await this.attachPublicRatingSummaries(visible);
       const total = Math.max(
         0,
         this.getTotalHits(response.hits.total) -
@@ -396,6 +398,39 @@ export class SearchService {
         'User search is currently unavailable',
       );
     }
+  }
+
+  private async attachPublicRatingSummaries<T extends { id?: string }>(
+    users: T[],
+  ) {
+    if (!users.length) return users;
+    const rows = this.prisma.sellerRating?.groupBy
+      ? await this.prisma.sellerRating.groupBy({
+          by: ['sellerId'],
+          where: {
+            sellerId: {
+              in: users.flatMap((user) => (user.id ? [user.id] : [])),
+            },
+            reviewStatus: 'APPROVED',
+          },
+          _avg: { stars: true },
+          _count: { review: true },
+        })
+      : [];
+    const summaries = new Map(rows.map((row) => [row.sellerId, row]));
+    return users.map((user) => {
+      const row = user.id ? summaries.get(user.id) : undefined;
+      return {
+        ...user,
+        averageRating:
+          row?._avg.stars == null
+            ? undefined
+            : Number(row._avg.stars.toFixed(1)),
+        totalReviews: row?._count.review ?? 0,
+        reputationScore:
+          row?._avg.stars == null ? 0 : Math.round(row._avg.stars * 20),
+      };
+    });
   }
 
   private getSafeErrorMessage(error: unknown) {

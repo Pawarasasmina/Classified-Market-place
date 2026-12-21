@@ -140,7 +140,10 @@ describe('SearchController e2e', () => {
         SearchService,
         {
           provide: PrismaService,
-          useValue: { listing: { findMany: jest.fn().mockResolvedValue([]) } },
+          useValue: {
+            user: { findMany: jest.fn().mockResolvedValue([]) },
+            listing: { findMany: jest.fn().mockResolvedValue([]) },
+          },
         },
         {
           provide: ElasticsearchService,

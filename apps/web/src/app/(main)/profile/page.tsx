@@ -7,7 +7,7 @@ import {
   PhoneVerificationPanel,
   ProfileForm,
 } from "@/components/marketplace/profile-form";
-import { SellerOnboardingPanel } from "@/components/marketplace/seller-onboarding-panel";
+import { SellerOnboardingPanel, SellerRequestedDocuments } from "@/components/marketplace/seller-onboarding-panel";
 import { SellerRatingSummary } from "@/components/marketplace/seller-rating-summary";
 import {
   SellerProfileStatusPanel,
@@ -257,7 +257,7 @@ export default async function ProfilePage() {
                 returnTo="/profile"
                 title="Complete seller onboarding"
               />
-            ) : null}
+            ) : <SellerRequestedDocuments profile={sellerProfileEnvelope.sellerProfile} returnTo="/profile" />}
           </section>
 
           <section id="account-settings" className="profile-settings-panel-stack">

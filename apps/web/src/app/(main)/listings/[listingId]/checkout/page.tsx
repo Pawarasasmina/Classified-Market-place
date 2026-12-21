@@ -1,10 +1,12 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { arePaidSellerActionsEnabled } from "@/lib/seller-pilot";
+import { completeListingPaymentAction } from "@/app/(main)/actions";
 import { requireSessionContext } from "@/lib/auth-dal";
 import {
   fetchMyListing,
-  fetchMyTransactions,
   fetchTransaction,
+  fetchListingFeeDecision,
 } from "@/lib/marketplace-api";
 import { type ApiTransactionStatus } from "@/lib/marketplace";
 
@@ -16,6 +18,7 @@ type ListingCheckoutPageProps = {
     status?: ApiTransactionStatus;
     transactionId?: string;
     providerRef?: string;
+    message?: string;
   }>;
 };
 
@@ -62,38 +65,51 @@ export default async function ListingCheckoutPage(
   const { accessToken } = await requireSessionContext(
     `/listings/${params.listingId}/checkout`,
   );
-  const [listing, transactionFromParams, listingTransactions] =
-    await Promise.all([
-      fetchMyListing(accessToken, params.listingId),
-      searchParams.transactionId
-        ? fetchTransaction(accessToken, searchParams.transactionId).catch(
-            () => null,
-          )
-        : Promise.resolve(null),
-      fetchMyTransactions(accessToken, {
-        listingId: params.listingId,
-        take: 10,
-        type: "LISTING_FEE",
-      }),
-    ]);
+  const [listing, decision] = await Promise.all([
+    fetchMyListing(accessToken, params.listingId),
+    fetchListingFeeDecision(accessToken, params.listingId),
+  ]);
   if (!listing) notFound();
+  const receipt = decision.transactionId
+    ? await fetchTransaction(accessToken, decision.transactionId)
+    : null;
   const transaction =
-    (transactionFromParams?.listingId === listing.id && transactionFromParams.type === "LISTING_FEE"
-      ? transactionFromParams : undefined) ??
-    listingTransactions.find((item) => item.status === "PENDING") ??
-    listingTransactions[0];
+    receipt?.listingId === listing.id && receipt.type === "LISTING_FEE"
+      ? receipt
+      : null;
   const status = transaction?.status;
-  const copy = transaction ? getStatusCopy(status) : {
-    eyebrow: "Listing payment",
-    title: "No payment requested",
-    body: "Check My listings for the latest review status.",
-  };
-  const awaiting = listing.status === "Approved unpaid" && status === "PENDING";
-  const checkoutUrl = awaiting && transaction?.provider && transaction.provider !== "dev"
-    ? transaction.checkoutUrl : undefined;
+  const copy =
+    decision.status === "AWAITING_APPROVAL"
+      ? {
+          eyebrow: "Awaiting approval",
+          title: "No payment due yet",
+          body: "Your listing is under admin review. You will only be asked to pay if it is approved and a fee applies.",
+        }
+      : decision.status === "FREE" || decision.status === "REJECTED"
+        ? {
+            eyebrow: "No payment required",
+            title:
+              decision.status === "REJECTED"
+                ? "Listing rejected, no fee"
+                : "Free listing approved",
+            body: "No checkout is required for this listing.",
+          }
+        : getStatusCopy(status);
+  const canPay = arePaidSellerActionsEnabled() && decision.requiresCheckout;
+  const checkoutUrl =
+    canPay &&
+    transaction?.provider &&
+    !["dev", "wallet"].includes(transaction.provider)
+      ? transaction.checkoutUrl
+      : undefined;
 
   return (
     <div className="page max-w-4xl">
+      {searchParams.message ? (
+        <p role="alert" className="panel mb-4 text-sm text-red-700">
+          {searchParams.message}
+        </p>
+      ) : null}
       <section className="panel-dark p-6 sm:p-8">
         <p className="section-eyebrow">{copy.eyebrow}</p>
         <h1 className="mt-3 text-3xl font-black text-white">{copy.title}</h1>
@@ -125,15 +141,47 @@ export default async function ListingCheckoutPage(
 
       <section className="mt-6 panel">
         {checkoutUrl ? (
-          <a href={checkoutUrl} className="action-primary inline-block px-4 py-3 text-sm font-black">
+          <a
+            href={checkoutUrl}
+            className="action-primary inline-block px-4 py-3 text-sm font-black"
+          >
             Pay listing fee
           </a>
+        ) : canPay && decision.availableMethods.includes("WALLET") ? (
+          <form action={completeListingPaymentAction} className="grid gap-4">
+            <input type="hidden" name="listingId" value={params.listingId} />
+            <input
+              type="hidden"
+              name="returnTo"
+              value={`/listings/${params.listingId}/checkout`}
+            />
+            <div>
+              <p className="text-sm font-black uppercase tracking-wide text-[var(--muted)]">
+                Pay from wallet
+              </p>
+              <p className="mt-2 text-sm leading-6 text-[var(--muted)]">
+                Your wallet is charged only for this approved listing.
+                Successful payment activates it. Gateway checkout is currently
+                unavailable.
+              </p>
+            </div>
+            <button className="action-primary w-full px-4 py-3 text-sm font-black sm:w-fit">
+              Pay listing fee
+            </button>
+          </form>
         ) : (
-          <p className="text-sm leading-6 text-[var(--muted)]">
-            {awaiting
-              ? "Online payment is unavailable. Your approved listing stays private until payment is confirmed."
-              : "No checkout is available for this request."}
-          </p>
+          <div>
+            <p className="text-sm font-black uppercase tracking-wide text-[var(--muted)]">
+              Checkout status
+            </p>
+            <p className="mt-2 text-sm leading-6 text-[var(--muted)]">
+              {!arePaidSellerActionsEnabled() && decision.requiresCheckout
+                ? "Payments are unavailable during the free pilot. This approved ad remains private until its payment requirement is resolved; contact support."
+                : canPay
+                  ? "Online checkout is unavailable. Your listing remains private until payment is confirmed."
+                  : "No pending payment action is required for this listing."}
+            </p>
+          </div>
         )}
       </section>
 

@@ -5,7 +5,14 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { ListingStatus, MessageType, SellerPriorityTier } from '@prisma/client';
+import {
+  ListingStatus,
+  MessageType,
+  Prisma,
+  SellerPriorityTier,
+} from '@prisma/client';
+import { SessionEventsService } from '../auth/session-events.service';
+import { ListingsIndexer } from '../search/indexers/listings.indexer';
 import { publicListingWhere } from '../listings/listing-visibility';
 import * as bcrypt from 'bcrypt';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -101,6 +108,8 @@ export class UsersService {
     private readonly prisma: PrismaService,
     private readonly notifications?: NotificationsService,
     private readonly usersIndexer?: UsersIndexer,
+    private readonly sessionEvents?: SessionEventsService,
+    private readonly listingsIndexer?: ListingsIndexer,
   ) {}
 
   private async synchronizeUserSearchProjection(user: unknown, action: string) {
@@ -530,6 +539,7 @@ export class UsersService {
           revokedReason: 'password_changed',
         },
       }),
+      this.prisma.passwordResetToken.deleteMany({ where: { userId } }),
       this.prisma.authAuditLog.create({
         data: {
           userId,
@@ -541,6 +551,7 @@ export class UsersService {
       }),
     ]);
 
+    this.sessionEvents?.revoke({ userId });
     return { message: 'Password updated successfully' };
   }
 
@@ -553,31 +564,117 @@ export class UsersService {
       throw new NotFoundException('User not found');
     }
 
+    const now = new Date();
     await this.prisma.$transaction([
       this.prisma.user.update({
         where: { id: userId },
         data: {
-          deactivatedAt: new Date(),
-          email: `deactivated:${userId}:${existingUser.email}`,
-          googleId: existingUser.googleId
-            ? `deactivated:${userId}:${existingUser.googleId}`
-            : null,
+          deactivatedAt: now,
+          email: `deleted-${userId}@deleted.invalid`,
+          googleId: null,
+          displayName: 'Account Deleted',
+          passwordHash: null,
+          phone: null,
+          avatarUrl: null,
+          bio: null,
+          location: null,
+          emailVerified: false,
+          phoneVerified: false,
+          phoneVerificationStatus: 'NOT_REQUESTED',
+          phoneVerificationRequestedAt: null,
+          phoneVerifiedAt: null,
+          lastLoginAt: null,
+          lastFailedLoginAt: null,
+          failedLoginAttempts: 0,
+          lockedUntil: null,
+          sellerPriorityTier: SellerPriorityTier.NONE,
         },
       }),
       this.prisma.refreshToken.updateMany({
-        where: { userId, revokedAt: null },
-        data: { revokedAt: new Date() },
+        where: { userId },
+        data: {
+          revokedAt: now,
+          revokedReason: 'account_deleted',
+          deviceName: null,
+          userAgent: null,
+          ipAddress: null,
+        },
+      }),
+      this.prisma.passwordResetToken.deleteMany({ where: { userId } }),
+      this.prisma.emailVerificationToken.deleteMany({ where: { userId } }),
+      this.prisma.phoneOtpChallenge.deleteMany({ where: { userId } }),
+      this.prisma.sellerProfile.updateMany({
+        where: { userId },
+        data: {
+          status: 'SUSPENDED',
+          verifiedSellerStatus: 'NOT_REQUESTED',
+          formAnswers: Prisma.DbNull,
+          requestMetadata: Prisma.DbNull,
+          reviewMetadata: Prisma.DbNull,
+          reviewNotes: null,
+          rejectionReason: null,
+        },
+      }),
+      this.prisma.sellerDocumentSubmission.updateMany({
+        where: { sellerProfile: { userId } },
+        data: {
+          answers: Prisma.DbNull,
+          files: Prisma.DbNull,
+          reviewMetadata: Prisma.DbNull,
+          reviewNotes: null,
+          rejectionReason: null,
+        },
+      }),
+      this.prisma.authAuditLog.updateMany({
+        where: { OR: [{ userId }, { email: existingUser.email }] },
+        data: {
+          email: null,
+          ipAddress: null,
+          userAgent: null,
+          metadata: Prisma.DbNull,
+        },
+      }),
+      this.prisma.auditLog.updateMany({
+        where: {
+          OR: [{ actorId: userId }, { entityType: 'user', entityId: userId }],
+        },
+        data: {
+          ipAddress: null,
+          userAgent: null,
+          requestBody: Prisma.DbNull,
+          requestParams: Prisma.DbNull,
+          requestQuery: Prisma.DbNull,
+          responseSummary: Prisma.DbNull,
+          errorMessage: null,
+        },
+      }),
+      this.prisma.notification.updateMany({
+        where: { actorId: userId },
+        data: { title: 'Account Deleted', body: null, metadata: Prisma.DbNull },
       }),
       this.prisma.authAuditLog.create({
         data: {
           userId,
-          email: existingUser.email,
           event: 'account_deactivated',
         },
       }),
     ]);
+    this.sessionEvents?.revoke({ userId });
 
     await this.deleteUserSearchProjection(userId, 'account deactivation');
+    if (this.listingsIndexer) {
+      const listings = await this.prisma.listing.findMany({
+        where: { sellerId: userId },
+        include: listingInclude,
+      });
+      for (const listing of listings) {
+        await this.listingsIndexer.indexListing(listing).catch(() => {
+          this.logger.error(
+            `Failed to anonymize listing search projection ${listing.id}`,
+          );
+        });
+      }
+    }
 
     return { message: 'Account deactivated successfully' };
   }

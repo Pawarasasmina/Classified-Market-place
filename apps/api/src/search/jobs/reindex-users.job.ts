@@ -1,7 +1,7 @@
+import { SellerReviewStatus } from '@prisma/client';
 import { userReindexSelect } from '../public-projection';
 import { Injectable, Logger } from '@nestjs/common';
 import { publicListingWhere } from '../../listings/listing-visibility';
-import { SellerReviewStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { UsersIndexer } from '../indexers/users.indexer';
 
@@ -112,6 +112,7 @@ export class ReindexUsersJob {
       by: ['sellerId'],
       where: {
         sellerId: { in: userIds },
+        reviewStatus: SellerReviewStatus.APPROVED,
       },
       _avg: {
         stars: true,

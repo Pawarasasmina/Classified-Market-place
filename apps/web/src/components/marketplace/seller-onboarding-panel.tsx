@@ -6,7 +6,8 @@ import {
   switchToSellerAction,
 } from "@/app/(main)/actions";
 import { SellerFormFields } from "@/components/marketplace/seller-form-fields";
-import type { ApiSellerProfileEnvelope } from "@/lib/marketplace";
+import { SellerActionForm } from "@/components/marketplace/seller-action-form";
+import type { ApiSellerProfile, ApiSellerProfileEnvelope } from "@/lib/marketplace";
 
 function statusCopy(status: string | null | undefined) {
   switch (status) {
@@ -45,11 +46,11 @@ export function SellerOnboardingPanel({
             for admin approval before posting listings.
           </p>
         </div>
-        <form action={switchToSellerAction}>
+        <SellerActionForm action={switchToSellerAction}>
           <button className="action-primary px-4 py-3 text-sm font-bold">
             Start seller onboarding
           </button>
-        </form>
+        </SellerActionForm>
       </section>
     );
   }
@@ -96,7 +97,7 @@ export function SellerOnboardingPanel({
         ) : null}
       </div>
 
-      <form action={saveSellerProfileAction} className="panel grid gap-4">
+      <SellerActionForm action={saveSellerProfileAction} className="panel grid gap-4">
         <input type="hidden" name="returnTo" value={returnTo} />
         <div>
           <p className="section-eyebrow">Seller details</p>
@@ -111,9 +112,10 @@ export function SellerOnboardingPanel({
             Save seller draft
           </button>
         </div>
-      </form>
+      </SellerActionForm>
 
-      <form action={submitSellerProfileAction} className="panel grid gap-4">
+      {profile.status !== "SUSPENDED" && profile.status !== "APPROVED" ? (
+      <SellerActionForm action={submitSellerProfileAction} className="panel grid gap-4">
         <input type="hidden" name="returnTo" value={returnTo} />
         <SellerFormFields
           fields={envelope.formDefinition.fields}
@@ -122,16 +124,46 @@ export function SellerOnboardingPanel({
         <button className="action-primary px-4 py-3 text-sm font-bold">
           Submit for admin review
         </button>
-      </form>
+      </SellerActionForm>
+      ) : null}
 
-      {profile.documentRequests?.length ? (
+      <SellerRequestedDocuments profile={profile} returnTo={returnTo} />
+
+      {profile.status === "APPROVED" ? (
+        <SellerActionForm action={requestVerifiedSellerAction} className="panel grid gap-3">
+          <input type="hidden" name="returnTo" value={returnTo} />
+          <div>
+            <p className="section-eyebrow">Verified seller</p>
+            <h3 className="mt-2 text-xl font-black">Request verification</h3>
+            <p className="mt-2 text-sm text-[var(--muted)]">
+              Ask admins to grant the public verified seller badge.
+            </p>
+          </div>
+          <textarea
+            name="reviewNotes"
+            rows={4}
+            className="surface-input min-h-24 w-full text-sm"
+            placeholder="Add supporting notes for the admin team"
+          />
+          <button className="action-primary px-4 py-3 text-sm font-bold">
+            Request verified seller status
+          </button>
+        </SellerActionForm>
+      ) : null}
+    </section>
+  );
+}
+
+export function SellerRequestedDocuments({ profile, returnTo }: { profile: ApiSellerProfile; returnTo: string }) {
+  return (
+profile.documentRequests?.length ? (
         <div className="panel grid gap-4">
           <div>
             <p className="section-eyebrow">Requested documents</p>
             <h3 className="mt-2 text-xl font-black">Upload requested files</h3>
           </div>
           {profile.documentRequests.map((request) => (
-            <form
+            <SellerActionForm
               key={request.id}
               action={submitSellerDocumentAction}
               className="grid gap-3 rounded-md border border-[var(--line)] bg-[var(--surface-strong)] p-4"
@@ -154,32 +186,9 @@ export function SellerOnboardingPanel({
               <button className="action-secondary px-4 py-3 text-sm font-bold">
                 Submit document
               </button>
-            </form>
+            </SellerActionForm>
           ))}
         </div>
-      ) : null}
-
-      {profile.status === "APPROVED" ? (
-        <form action={requestVerifiedSellerAction} className="panel grid gap-3">
-          <input type="hidden" name="returnTo" value={returnTo} />
-          <div>
-            <p className="section-eyebrow">Verified seller</p>
-            <h3 className="mt-2 text-xl font-black">Request verification</h3>
-            <p className="mt-2 text-sm text-[var(--muted)]">
-              Ask admins to grant the public verified seller badge.
-            </p>
-          </div>
-          <textarea
-            name="reviewNotes"
-            rows={4}
-            className="surface-input min-h-24 w-full text-sm"
-            placeholder="Add supporting notes for the admin team"
-          />
-          <button className="action-primary px-4 py-3 text-sm font-bold">
-            Request verified seller status
-          </button>
-        </form>
-      ) : null}
-    </section>
+      ) : null
   );
 }

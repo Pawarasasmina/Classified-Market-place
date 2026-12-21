@@ -152,7 +152,7 @@ export default async function AdminReviewsPage(props: AdminReviewsPageProps) {
               <div className="rounded-md border border-[var(--line)] bg-[var(--surface-strong)] p-4">
                 <p className="text-sm font-black">Customer review</p>
                 <p className="mt-2 text-sm leading-6 text-[var(--foreground)]">
-                  {review.review}
+                  {review.review ?? "Star rating without written text"}
                 </p>
               </div>
 
@@ -172,6 +172,7 @@ export default async function AdminReviewsPage(props: AdminReviewsPageProps) {
                     className="admin-filter-bar grid gap-3 border-t border-[var(--line)] pt-4 lg:grid-cols-[12rem_1fr_auto] lg:items-end"
                   >
                     <input type="hidden" name="ratingId" value={review.id} />
+                    <input type="hidden" name="expectedUpdatedAt" value={review.updatedAt} />
                     <input type="hidden" name="sellerId" value={review.sellerId} />
                     <input type="hidden" name="listingId" value={review.listingId} />
                     <input type="hidden" name="returnTo" value={returnTo} />
@@ -210,6 +211,7 @@ export default async function AdminReviewsPage(props: AdminReviewsPageProps) {
                     className="admin-row-actions border-t border-[var(--line)] pt-4"
                   >
                     <input type="hidden" name="ratingId" value={review.id} />
+                    <input type="hidden" name="expectedUpdatedAt" value={review.updatedAt} />
                     <input type="hidden" name="sellerId" value={review.sellerId} />
                     <input type="hidden" name="listingId" value={review.listingId} />
                     <input type="hidden" name="returnTo" value={returnTo} />
