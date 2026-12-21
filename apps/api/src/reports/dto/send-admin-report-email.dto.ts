@@ -16,6 +16,7 @@ import {
 } from 'class-validator';
 
 export enum AdminReportEmailType {
+  RECONCILIATION = 'reconciliation',
   MONITORING = 'monitoring',
   ACTIVE_LISTINGS = 'active-listings',
   PAID_LISTINGS = 'paid-listings',

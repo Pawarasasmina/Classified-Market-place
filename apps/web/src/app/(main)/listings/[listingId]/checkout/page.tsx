@@ -1,10 +1,11 @@
 import Link from "next/link";
+import { arePaidSellerActionsEnabled } from "@/lib/seller-pilot";
 import { completeListingPaymentAction } from "@/app/(main)/actions";
 import { requireSessionContext } from "@/lib/auth-dal";
 import {
   fetchMyListing,
   fetchMyTransactions,
-  fetchTransaction,
+  fetchListingFeeDecision,
 } from "@/lib/marketplace-api";
 import { type ApiTransactionStatus } from "@/lib/marketplace";
 
@@ -16,6 +17,7 @@ type ListingCheckoutPageProps = {
     status?: ApiTransactionStatus;
     transactionId?: string;
     providerRef?: string;
+    message?: string;
   }>;
 };
 
@@ -25,7 +27,7 @@ function getStatusCopy(status: ApiTransactionStatus | undefined) {
       return {
         eyebrow: "Payment complete",
         title: "Listing fee paid",
-        body: "Your listing fee is complete. The listing remains in moderation until it is approved.",
+        body: "Your listing fee is complete and your approved listing is active.",
       };
     case "FAILED":
       return {
@@ -62,33 +64,23 @@ export default async function ListingCheckoutPage(
   const { accessToken } = await requireSessionContext(
     `/listings/${params.listingId}/checkout`,
   );
-  const [listing, transactionFromParams, listingTransactions] =
-    await Promise.all([
-      fetchMyListing(accessToken, params.listingId),
-      searchParams.transactionId
-        ? fetchTransaction(accessToken, searchParams.transactionId).catch(
-            () => null,
-          )
-        : Promise.resolve(null),
-      fetchMyTransactions(accessToken, {
-        listingId: params.listingId,
-        take: 10,
-        type: "LISTING_FEE",
-      }),
-    ]);
-  const transaction =
-    transactionFromParams ??
-    listingTransactions.find((item) => item.status === "PENDING") ??
-    listingTransactions[0] ??
-    null;
-  const status = transaction?.status ?? searchParams.status;
-  const providerRef = transaction?.providerRef ?? searchParams.providerRef;
-  const copy = getStatusCopy(status);
-  const canPay =
-    transaction?.status === "PENDING" || (!transaction && status !== "SUCCEEDED");
+  const [listing, decision, listingTransactions] = await Promise.all([
+    fetchMyListing(accessToken, params.listingId),
+    fetchListingFeeDecision(accessToken, params.listingId),
+    fetchMyTransactions(accessToken, { listingId: params.listingId, take: 10, type: 'LISTING_FEE' }),
+  ]);
+  const transaction = listingTransactions.find((item) => item.id === decision.transactionId) ?? null;
+  const status = transaction?.status;
+  const copy = decision.status === 'AWAITING_APPROVAL'
+    ? { eyebrow: 'Awaiting approval', title: 'No payment due yet', body: 'Your listing is under admin review. You will only be asked to pay if it is approved and a fee applies.' }
+    : decision.status === 'FREE' || decision.status === 'REJECTED'
+      ? { eyebrow: 'No payment required', title: decision.status === 'REJECTED' ? 'Listing rejected ? no fee' : 'Free listing approved', body: 'No checkout is required for this listing.' }
+      : getStatusCopy(status);
+  const canPay = arePaidSellerActionsEnabled() && decision.requiresCheckout;
 
   return (
     <div className="page max-w-4xl">
+      {searchParams.message ? <p role="alert" className="panel mb-4 text-sm text-red-700">{searchParams.message}</p> : null}
       <section className="panel-dark p-6 sm:p-8">
         <p className="section-eyebrow">{copy.eyebrow}</p>
         <h1 className="mt-3 text-3xl font-black text-white">{copy.title}</h1>
@@ -127,17 +119,12 @@ export default async function ListingCheckoutPage(
               name="returnTo"
               value={`/listings/${params.listingId}/checkout`}
             />
-            {providerRef ? (
-              <input type="hidden" name="providerRef" value={providerRef} />
-            ) : null}
             <div>
               <p className="text-sm font-black uppercase tracking-wide text-[var(--muted)]">
-                Gateway checkout
+                Pay from wallet
               </p>
               <p className="mt-2 text-sm leading-6 text-[var(--muted)]">
-                This environment uses the dev payment gateway. Pressing pay will
-                mark the provider checkout as successful and update the
-                transaction.
+                Your wallet is charged only for this approved listing. Successful payment activates it. Gateway checkout is currently unavailable.
               </p>
             </div>
             <button className="action-primary w-full px-4 py-3 text-sm font-black sm:w-fit">
@@ -150,7 +137,7 @@ export default async function ListingCheckoutPage(
               Checkout status
             </p>
             <p className="mt-2 text-sm leading-6 text-[var(--muted)]">
-              No pending payment action is required for this listing.
+              {!arePaidSellerActionsEnabled() && decision.requiresCheckout ? "Payments are unavailable during the free pilot. This approved ad remains private until its payment requirement is resolved; contact support." : "No pending payment action is required for this listing."}
             </p>
           </div>
         )}

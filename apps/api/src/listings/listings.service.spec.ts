@@ -44,6 +44,8 @@ describe('ListingsService normal-user posting', () => {
     transaction: {
       create: jest.Mock;
       findFirst: jest.Mock;
+      findMany: jest.Mock;
+      updateMany: jest.Mock;
       update: jest.Mock;
     };
     walletAccount: {
@@ -59,6 +61,7 @@ describe('ListingsService normal-user posting', () => {
       upsert: jest.Mock;
     };
     $transaction: jest.Mock;
+    $queryRaw: jest.Mock;
   };
   let mediaService: {
     createListingImageAssetFromDataUrl: jest.Mock;
@@ -90,6 +93,7 @@ describe('ListingsService normal-user posting', () => {
     sellerId: 'user-1',
     categoryId: 'category-1',
     status: ListingStatus.PENDING,
+    listingPaymentMode: ListingPaymentMode.FREE,
     attributes: null,
     category,
   };
@@ -135,6 +139,8 @@ describe('ListingsService normal-user posting', () => {
           ...data,
         })),
         findFirst: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
         update: jest.fn().mockImplementation(({ data }) => ({
           id: 'transaction-1',
           ...data,
@@ -163,6 +169,7 @@ describe('ListingsService normal-user posting', () => {
         upsert: jest.fn(),
       },
       $transaction: jest.fn((callback) => callback(prisma)),
+      $queryRaw: jest.fn().mockResolvedValue([]),
     };
     mediaService = {
       createListingImageAssetFromDataUrl: jest
@@ -208,6 +215,42 @@ describe('ListingsService normal-user posting', () => {
     );
   });
 
+  it('A04 treats a zero fee as free even with no free allowance', async () => {
+    sellerProfilesService.getSellerListingPolicy.mockResolvedValue({ monthlyFreeListingLimit: 0, paidListingFee: 0, currency: 'AED', activeListingLimit: null, pendingListingLimit: null });
+    const result = await service.create({ id: 'user-1', role: 'USER' }, { categorySlug: 'electronics', title: 'Zero fee', description: 'A zero fee listing', price: 100, location: 'Test' });
+    expect(result.listingPaymentMode).toBe(ListingPaymentMode.FREE);
+    expect(prisma.walletAccount.update).not.toHaveBeenCalled();
+    expect(prisma.transaction.create).not.toHaveBeenCalled();
+  });
+
+  it('A04 enforces an explicit zero pending cap', async () => {
+    sellerProfilesService.getSellerListingPolicy.mockResolvedValue({ monthlyFreeListingLimit: 3, paidListingFee: 25, currency: 'AED', activeListingLimit: null, pendingListingLimit: 0 });
+    await expect(service.create({ id: 'user-1', role: 'USER' }, { categorySlug: 'electronics', title: 'Blocked', description: 'Pending cap is zero', price: 100, location: 'Test' })).rejects.toThrow('pending listing limit');
+    expect(prisma.listing.create).not.toHaveBeenCalled();
+  });
+
+  it('A04 returns an idempotent submission even when its pending slot is now occupied', async () => {
+    prisma.listing.findUnique.mockResolvedValue(listing);
+    const result = await service.create({ id: 'user-1', role: 'USER' }, { categorySlug: 'electronics', clientDraftKey: 'same-request', title: 'Same', description: 'Same submission', price: 100, location: 'Test' });
+    expect(result.id).toBe(listing.id);
+    expect(sellerProfilesService.getSellerListingPolicy).not.toHaveBeenCalled();
+    expect(prisma.listing.create).not.toHaveBeenCalled();
+  });
+
+  it('A03 blocks admin activation when the seller is suspended', async () => {
+    prisma.listing.findUnique.mockResolvedValue(listing);
+    sellerProfilesService.assertApprovedSeller.mockRejectedValue(new ForbiddenException('Seller suspended'));
+    await expect(service.moderate({ id: 'admin' }, 'listing-1', { status: ListingStatus.ACTIVE })).rejects.toThrow('Seller suspended');
+    expect(prisma.listing.update).not.toHaveBeenCalled();
+  });
+
+  it('A03 blocks listing edits that would resubmit a suspended seller', async () => {
+    prisma.listing.findUnique.mockResolvedValue({ ...listing, images: [] });
+    sellerProfilesService.assertApprovedSeller.mockRejectedValue(new ForbiddenException('Seller suspended'));
+    await expect(service.update({ id: 'user-1', role: 'USER' }, 'listing-1', { title: 'Changed title' })).rejects.toThrow('Seller suspended');
+    expect(prisma.listing.update).not.toHaveBeenCalled();
+  });
+
   it('shares one expiry sweep and removes only the expired IDs from search', async () => {
     const deleteListing = jest.fn().mockResolvedValue(undefined);
     const listings = new ListingsService(
@@ -224,7 +267,10 @@ describe('ListingsService normal-user posting', () => {
     await listings.findAll({});
     expect(prisma.listing.updateManyAndReturn).toHaveBeenCalledTimes(1);
     expect(prisma.listing.updateManyAndReturn).toHaveBeenCalledWith({
-      where: { status: ListingStatus.ACTIVE, expiresAt: { lt: expect.any(Date) } },
+      where: {
+        status: ListingStatus.ACTIVE,
+        expiresAt: { lt: expect.any(Date) },
+      },
       data: { status: ListingStatus.EXPIRED },
       select: { id: true },
     });
@@ -262,7 +308,7 @@ describe('ListingsService normal-user posting', () => {
     );
   });
 
-  it('falls back to a paid listing transaction when free quota is exhausted', async () => {
+  it('reserves a paid listing without charging at submission when free quota is exhausted', async () => {
     prisma.listing.count.mockResolvedValue(3);
 
     await service.create(
@@ -284,46 +330,113 @@ describe('ListingsService normal-user posting', () => {
         }),
       }),
     );
-    expect(prisma.transaction.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          listingId: 'listing-1',
-          type: TransactionType.LISTING_FEE,
-          status: TransactionStatus.SUCCEEDED,
-          amount: expect.any(Prisma.Decimal),
-          currency: 'AED',
-          provider: 'wallet',
-        }),
-      }),
-    );
-    expect(prisma.walletLedger.create).toHaveBeenCalled();
+    expect(prisma.transaction.create).not.toHaveBeenCalled();
+    expect(prisma.walletAccount.update).not.toHaveBeenCalled();
+    expect(prisma.walletLedger.create).not.toHaveBeenCalled();
   });
 
-  it('returns the persisted free listing quota balance for the seller', async () => {
-    prisma.marketplaceSetting.findUnique.mockResolvedValue({
-      key: 'seller_listing_quota',
-      value: {
-        freeListingAllowance: 5,
-        listingFeeAmount: 35,
-        listingFeeCurrency: 'AED',
-      },
+  describe('monthly free listing quota', () => {
+    beforeEach(() => {
+      jest.useFakeTimers({ now: new Date('2026-05-20T12:00:00.000Z') });
     });
-    prisma.listing.count.mockResolvedValue(2);
 
-    await expect(service.getMyListingQuota('user-1')).resolves.toEqual({
-      freeListingAllowance: 3,
-      freeListingUsed: 2,
-      freeListingRemaining: 1,
-      listingFeeAmount: '25.00',
-      listingFeeCurrency: 'AED',
-      paidListingFallbackEnabled: true,
+    afterEach(() => {
+      jest.useRealTimers();
     });
-    expect(prisma.listing.count).toHaveBeenCalledWith({
-      where: {
-        sellerId: 'user-1',
-        listingPaymentMode: ListingPaymentMode.FREE,
-        status: { in: [ListingStatus.PENDING, ListingStatus.ACTIVE] },
+
+    it('returns the seller-policy quota instead of legacy global settings', async () => {
+      prisma.marketplaceSetting.findUnique.mockResolvedValue({
+        key: 'seller_listing_quota',
+        value: {
+          freeListingAllowance: 5,
+          listingFeeAmount: 35,
+          listingFeeCurrency: 'AED',
+        },
+      });
+      prisma.listing.count.mockResolvedValue(2);
+
+      await expect(service.getMyListingQuota('user-1')).resolves.toMatchObject({
+        freeListingAllowance: 3,
+        freeListingUsed: 2,
+        freeListingRemaining: 1,
+        listingFeeAmount: '25.00',
+        listingFeeCurrency: 'AED',
+        paidListingFallbackEnabled: true,
+      });
+      expect(sellerProfilesService.getSellerListingPolicy).toHaveBeenCalledWith(
+        'user-1',
+        undefined,
+      );
+      expect(prisma.marketplaceSetting.findUnique).not.toHaveBeenCalled();
+      expect(prisma.listing.count).toHaveBeenCalledWith({
+        where: {
+          sellerId: 'user-1',
+          listingPaymentMode: ListingPaymentMode.FREE,
+          OR: [
+            { submittedAt: { gte: new Date('2026-05-01T00:00:00.000Z') } },
+            { submittedAt: null, createdAt: { gte: new Date('2026-05-01T00:00:00.000Z') } },
+          ],
+          status: {
+            notIn: [
+              ListingStatus.DRAFT,
+              ListingStatus.DELETED,
+              ListingStatus.REMOVED,
+              ListingStatus.REJECTED,
+            ],
+          },
+        },
+      });
+    });
+
+    it.each([
+      ['2026-05-31T23:59:59.999Z', '2026-05-01T00:00:00.000Z'],
+      ['2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z'],
+      ['2027-01-01T00:00:00.000Z', '2027-01-01T00:00:00.000Z'],
+    ])(
+      'counts quota from the UTC month boundary at %s',
+      async (now, monthStart) => {
+        jest.setSystemTime(new Date(now));
+
+        await service.getMyListingQuota('user-1');
+
+        expect(prisma.listing.count).toHaveBeenCalledTimes(3);
+        expect(prisma.listing.count).toHaveBeenCalledWith({
+          where: {
+            sellerId: 'user-1',
+            listingPaymentMode: ListingPaymentMode.FREE,
+            OR: [
+              { submittedAt: { gte: new Date(monthStart) } },
+              { submittedAt: null, createdAt: { gte: new Date(monthStart) } },
+            ],
+            status: {
+              notIn: [
+                ListingStatus.DRAFT,
+                ListingStatus.DELETED,
+                ListingStatus.REMOVED,
+                ListingStatus.REJECTED,
+              ],
+            },
+          },
+        });
       },
+    );
+
+    it('uses updated seller limits and fees without changing the global defaults', async () => {
+      sellerProfilesService.getSellerListingPolicy.mockResolvedValue({
+        monthlyFreeListingLimit: 10,
+        paidListingFee: 35,
+        currency: 'AED',
+        activeListingLimit: null,
+        pendingListingLimit: null,
+      });
+      prisma.listing.count.mockResolvedValue(4);
+
+      await expect(service.getMyListingQuota('user-1')).resolves.toMatchObject({
+        freeListingAllowance: 10,
+        freeListingUsed: 4,
+        freeListingRemaining: 6,
+        listingFeeAmount: '35.00',
+      });
     });
   });
 
@@ -1785,20 +1898,7 @@ describe('ListingsService normal-user posting', () => {
         reputationScore: 93,
       },
     });
-    prisma.sellerRating.groupBy
-      .mockResolvedValueOnce([
-        {
-          sellerId: 'user-1',
-          _avg: { stars: 4.666 },
-          _count: { _all: 3 },
-        },
-      ])
-      .mockResolvedValueOnce([
-        {
-          sellerId: 'user-1',
-          _count: { _all: 2 },
-        },
-      ]);
+    prisma.sellerRating.groupBy.mockResolvedValueOnce([{ sellerId: 'user-1', _avg: { stars: 4.666 }, _count: { _all: 3, review: 2 } }]);
 
     await expect(service.findOne('listing-1')).resolves.toMatchObject({
       seller: {
@@ -1807,21 +1907,8 @@ describe('ListingsService normal-user posting', () => {
         reviewCount: 2,
       },
     });
-    expect(prisma.sellerRating.groupBy).toHaveBeenNthCalledWith(1, {
-      by: ['sellerId'],
-      where: { sellerId: { in: ['user-1'] } },
-      _avg: { stars: true },
-      _count: { _all: true },
-    });
-    expect(prisma.sellerRating.groupBy).toHaveBeenNthCalledWith(2, {
-      by: ['sellerId'],
-      where: {
-        sellerId: { in: ['user-1'] },
-        review: { not: null },
-        reviewStatus: SellerReviewStatus.APPROVED,
-      },
-      _count: { _all: true },
-    });
+    expect(prisma.sellerRating.groupBy).toHaveBeenCalledTimes(1);
+    expect(prisma.sellerRating.groupBy).toHaveBeenCalledWith({ by: ['sellerId'], where: { sellerId: { in: ['user-1'] }, reviewStatus: SellerReviewStatus.APPROVED }, _avg: { stars: true }, _count: { _all: true, review: true } });
   });
 
   it('lets the owner retrieve their pending listing for editing', async () => {
@@ -1936,13 +2023,13 @@ describe('ListingsService normal-user posting', () => {
       status: ListingStatus.ACTIVE,
     });
 
-    expect(notifications.notifyListingStatusChanged).toHaveBeenCalledWith({
+    expect(notifications.notifyListingStatusChanged).toHaveBeenCalledWith(expect.objectContaining({
       userId: 'seller-1',
       actorId: 'admin-1',
       listingId: 'listing-1',
       listingTitle: 'Clean phone',
       status: ListingStatus.ACTIVE,
-    });
+    }));
   });
 
   it('bulk imports new listings as admin-approved active records', async () => {

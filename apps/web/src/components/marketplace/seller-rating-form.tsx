@@ -10,6 +10,9 @@ export function SellerRatingForm({
   existingReview,
   result,
   message,
+  eligible = true,
+  eligibilityReason,
+  reviewStatus,
 }: {
   listingId: string;
   returnTo: string;
@@ -17,6 +20,9 @@ export function SellerRatingForm({
   existingReview?: string | null;
   result?: string;
   message?: string;
+  eligible?: boolean;
+  eligibilityReason?: string | null;
+  reviewStatus?: string | null;
 }) {
   const feedback =
     result === "saved"
@@ -34,9 +40,11 @@ export function SellerRatingForm({
       </p>
       <h2 className="mt-2 text-lg font-black">Review this seller</h2>
       <p className="mt-2 text-sm leading-6 text-[var(--muted)]">
-        Share a 1 to 5 star rating and optional written feedback for this
-        listing.
+        Rate once for this listing after a qualifying conversation or accepted offer.
+        Written feedback and edits to moderated feedback are reviewed before public display.
       </p>
+      {reviewStatus ? <p className="mt-2 text-sm text-[var(--muted)]">Your feedback status: {reviewStatus.toLowerCase()}.</p> : null}
+      {!eligible ? <p className="mt-2 text-sm text-[var(--muted)]">{eligibilityReason}</p> : null}
       {feedback ? (
         <p
           className={`mt-3 rounded-md border px-3 py-2 text-sm ${
@@ -51,7 +59,7 @@ export function SellerRatingForm({
       <form action={rateSellerAction} className="mt-4 grid gap-4">
         <input type="hidden" name="listingId" value={listingId} />
         <input type="hidden" name="returnTo" value={returnTo} />
-        <fieldset className="flex flex-wrap gap-2">
+        <fieldset disabled={!eligible} className="flex flex-wrap gap-2">
           <legend className="sr-only">Select seller rating</legend>
           {[1, 2, 3, 4, 5].map((stars) => (
             <label
@@ -83,6 +91,7 @@ export function SellerRatingForm({
           Written review{" "}
           <span className="font-normal text-[var(--muted)]">(optional)</span>
           <textarea
+            disabled={!eligible}
             name="review"
             rows={4}
             maxLength={1000}
@@ -91,7 +100,7 @@ export function SellerRatingForm({
             placeholder="Describe communication, accuracy, and overall experience."
           />
         </label>
-        <button className="action-primary px-4 py-3 text-sm font-black">
+        <button disabled={!eligible} className="action-primary px-4 py-3 text-sm font-black">
           {existingStars ? "Update review" : "Submit review"}
         </button>
       </form>

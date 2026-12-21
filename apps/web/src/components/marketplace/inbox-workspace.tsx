@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
 import {
@@ -217,6 +218,7 @@ export function InboxWorkspace({
   selectedListingId,
   selectedParticipantId,
 }: InboxWorkspaceProps) {
+  const router = useRouter();
   const [conversationBuckets, setConversationBuckets] =
     useState<ChatBuckets>(EMPTY_BUCKETS);
   const [inboxView, setInboxView] = useState<InboxView>("active");
@@ -363,6 +365,9 @@ export function InboxWorkspace({
       transports: ["websocket", "polling"],
     });
     socketRef.current = socket;
+    socket.on("disconnect", (reason) => {
+      if (reason === "io server disconnect") router.refresh();
+    });
 
     socket.on("connect", () => {
       if (activeIdRef.current) {
@@ -540,6 +545,7 @@ export function InboxWorkspace({
     currentUserId,
     markConversationRead,
     patchConversation,
+    router,
     stopTyping,
   ]);
 

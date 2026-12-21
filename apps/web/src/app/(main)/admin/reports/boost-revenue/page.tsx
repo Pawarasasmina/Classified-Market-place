@@ -44,7 +44,7 @@ function formatMoney(value: number, currency = "AED") {
   return new Intl.NumberFormat("en", {
     style: "currency",
     currency,
-    maximumFractionDigits: 0,
+    maximumFractionDigits: 2,
   }).format(value);
 }
 
@@ -117,7 +117,7 @@ export default async function BoostRevenueReportPage(
           <>
           {canEmailReports ? (
             <AdminReportEmailForm
-              filters={{ days: selectedDays, take: 100 }}
+              filters={{ from: report.range.from, to: report.range.to, take: 100 }}
               message={searchParams.message}
               reportType="boost-revenue"
               returnTo={returnTo}
@@ -151,6 +151,12 @@ export default async function BoostRevenueReportPage(
         }
       />
 
+      {(report.commerce.unattributedRevenue ?? 0) !== 0 ? (
+        <section className="panel text-sm" role="status">
+          <p className="font-semibold">Boost revenue needs reconciliation</p>
+          <p className="mt-2">{formatMoney(report.commerce.unattributedRevenue ?? 0)} of successful boost transactions could not be attributed to the linked boost records in this range. The transaction revenue total is retained. Review Finance Reconciliation for transaction evidence.</p>
+        </section>
+      ) : null}
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         {[
           [

@@ -256,7 +256,7 @@ export default async function AdminListingsPage(props: AdminListingsPageProps) {
                       className="admin-status-badge"
                       data-status={listing.status.toLowerCase()}
                     >
-                      {listing.status}
+                      {listing.status === "Pending" && listing.approvedAt ? "Approved ? awaiting payment" : listing.status}
                     </span>
                   </td>
                   <td data-label="Payment">

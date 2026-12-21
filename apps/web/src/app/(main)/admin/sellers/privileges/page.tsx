@@ -11,6 +11,7 @@ import {
 import { AdminFormSection } from "@/components/marketplace/admin-form-section";
 import { AdminPageHeader } from "@/components/marketplace/admin-page-header";
 import { requireSessionContext } from "@/lib/auth-dal";
+import type { ApiSellerPrivilegeTier, MarketplaceCategory } from "@/lib/marketplace";
 import {
   fetchAdminCategories,
   fetchAdminSellerPrivileges,
@@ -33,6 +34,18 @@ export default async function AdminSellerPrivilegesPage(
     fetchAdminSellerPrivileges(accessToken),
     fetchAdminCategories(accessToken),
   ]);
+  function rule(tier: ApiSellerPrivilegeTier, category: MarketplaceCategory, field: "monthlyFreeListingLimit" | "activeListingLimit" | "pendingListingLimit" | "paidListingFee") {
+    let current: MarketplaceCategory | undefined = category;
+    const visited = new Set<string>();
+    while (current && !visited.has(current.id)) {
+      visited.add(current.id);
+      const override = tier.categoryQuotas?.find((item) => item.categoryId === current!.id);
+      if (override?.[field] != null) return `${override[field]} (${current.name})`;
+      const parentSlug: string | null | undefined = current.parentSlug;
+      current = categories.find((item) => item.slug === parentSlug);
+    }
+    return `${tier[field] ?? "Unlimited"} (tier default)`;
+  }
 
   return (
     <div className="page grid gap-6">
@@ -151,6 +164,39 @@ export default async function AdminSellerPrivilegesPage(
                 </AdminSubmitButton>
               </form>
             </div>
+          </div>
+          <details>
+            <summary className="cursor-pointer font-bold">Edit {tier.name} defaults and upgrade fee</summary>
+            <form action={upsertSellerPrivilegeTierAction} className="admin-form-card admin-form-card-compact">
+              <input type="hidden" name="returnTo" value="/admin/sellers/privileges" />
+              <input type="hidden" name="id" value={tier.id} />
+              <input type="hidden" name="code" value={tier.code} />
+              <input type="hidden" name="slug" value={tier.slug} />
+              <input type="hidden" name="description" value={tier.description ?? ""} />
+              <label className="admin-field">Name<input className="surface-input" name="name" defaultValue={tier.name} required /></label>
+              <div className="admin-form-grid sm:grid-cols-3">
+                {([
+                  ["monthlyFreeListingLimit", "Monthly free slots"], ["activeListingLimit", "Active cap"],
+                  ["pendingListingLimit", "Pending cap"], ["paidListingFee", "Listing fee"],
+                  ["sellerLevelUpgradeFee", "Upgrade fee"], ["sortOrder", "Upgrade order"],
+                ] as const).map(([key, label]) => <label className="admin-field" key={key}>{label}<input className="surface-input" name={key} type="number" min="0" step={key.endsWith("Fee") ? "0.01" : "1"} defaultValue={tier[key] ?? ""} /></label>)}
+              </div>
+              <label className="admin-field">Currency<input className="surface-input" name="currency" defaultValue={tier.currency} required minLength={3} maxLength={3} /></label>
+              <label className="admin-field">Status<select className="surface-input" name="isActive" defaultValue={String(tier.isActive)}><option value="true">Active</option><option value="false">Inactive</option></select></label>
+              <AdminSubmitButton pendingText="Saving tier...">Save tier defaults</AdminSubmitButton>
+            </form>
+          </details>
+          <p className="text-sm text-[var(--muted)]">Free slots reset monthly at 00:00 UTC on the first day. Blank overrides inherit the nearest parent rule, then the tier default. Zero is an explicit value. Categories inheriting the same rule share its pool; a child override has its own pool.</p>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <caption className="text-left font-bold">Effective category rules · {tier.currency} · upgrade fee {tier.sellerLevelUpgradeFee}</caption>
+              <thead><tr><th>Category</th><th>Monthly free</th><th>Active cap</th><th>Pending cap</th><th>Listing fee</th><th>Expiry days</th></tr></thead>
+              <tbody>{categories.map((category) => <tr key={category.id} className="border-t border-[var(--line)]">
+                <td className="py-2">{category.name}</td>
+                <td>{rule(tier, category, "monthlyFreeListingLimit")}</td><td>{rule(tier, category, "activeListingLimit")}</td>
+                <td>{rule(tier, category, "pendingListingLimit")}</td><td>{rule(tier, category, "paidListingFee")}</td><td>{category.listingExpiryDays}</td>
+              </tr>)}</tbody>
+            </table>
           </div>
           <form action={upsertSellerPrivilegeQuotaAction} className="admin-form-card admin-form-card-compact">
             <input type="hidden" name="returnTo" value="/admin/sellers/privileges" />

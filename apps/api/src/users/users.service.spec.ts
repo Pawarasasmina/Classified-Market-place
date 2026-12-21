@@ -1,4 +1,5 @@
-import { SellerPriorityTier } from '@prisma/client';
+import { NotFoundException } from '@nestjs/common';
+import { ListingStatus, SellerPriorityTier } from '@prisma/client';
 import { UsersService } from './users.service';
 
 const baseUser = {
@@ -26,6 +27,9 @@ describe('UsersService', () => {
       findUnique: jest.Mock;
       update: jest.Mock;
     };
+    listing: { count: jest.Mock };
+    conversationParticipant: { count: jest.Mock };
+    message: { count: jest.Mock };
   };
   let notifications: {
     notifySellerAccountDecision: jest.Mock;
@@ -41,6 +45,26 @@ describe('UsersService', () => {
           ...data,
         })),
       },
+      listing: {
+        count: jest.fn().mockImplementation(({ where }) => {
+          const counts: Partial<Record<ListingStatus, number>> = {
+            ACTIVE: 2,
+            PENDING: 1,
+            PAUSED: 0,
+            REJECTED: 1,
+            DELETED: 1,
+          };
+          return Promise.resolve(
+            where.status ? counts[where.status as ListingStatus] : 5,
+          );
+        }),
+      },
+      conversationParticipant: {
+        count: jest.fn().mockResolvedValue(2),
+      },
+      message: {
+        count: jest.fn().mockResolvedValue(3),
+      },
     };
     notifications = {
       notifySellerAccountDecision: jest.fn().mockResolvedValue({
@@ -51,7 +75,7 @@ describe('UsersService', () => {
   });
 
   it('notifies a seller when an admin approves their account tier', async () => {
-    await service.adminUpdateUser(
+    const result = await service.adminUpdateUser(
       'seller-1',
       { sellerPriorityTier: SellerPriorityTier.AUTHORIZED },
       'admin-1',
@@ -63,11 +87,51 @@ describe('UsersService', () => {
       previousTier: SellerPriorityTier.NONE,
       nextTier: SellerPriorityTier.AUTHORIZED,
     });
+    expect(notifications.notifySellerAccountDecision).toHaveBeenCalledTimes(1);
+    expect(result.adminStats).toEqual({
+      totalListings: 5,
+      activeListings: 2,
+      pendingListings: 1,
+      pausedListings: 0,
+      rejectedListings: 1,
+      deletedListings: 1,
+      bookingCount: 2,
+      offerCount: 3,
+    });
+    expect(result).not.toHaveProperty('passwordHash');
+    expect(prisma.listing.count).toHaveBeenCalledWith({
+      where: { sellerId: 'seller-1', status: ListingStatus.ACTIVE },
+    });
+    expect(prisma.conversationParticipant.count).toHaveBeenCalledWith({
+      where: { userId: 'seller-1' },
+    });
   });
 
   it('does not notify when an admin saves unrelated user fields', async () => {
     await service.adminUpdateUser('seller-1', { name: 'Seller Renamed' });
 
+    expect(notifications.notifySellerAccountDecision).not.toHaveBeenCalled();
+  });
+
+  it('does not notify when the seller tier is unchanged', async () => {
+    await service.adminUpdateUser('seller-1', {
+      sellerPriorityTier: SellerPriorityTier.NONE,
+    });
+
+    expect(notifications.notifySellerAccountDecision).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unknown user without updating or notifying', async () => {
+    prisma.user.findUnique.mockResolvedValue(null);
+
+    await expect(
+      service.adminUpdateUser('missing-seller', {
+        sellerPriorityTier: SellerPriorityTier.AUTHORIZED,
+      }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+
+    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.listing.count).not.toHaveBeenCalled();
     expect(notifications.notifySellerAccountDecision).not.toHaveBeenCalled();
   });
 });

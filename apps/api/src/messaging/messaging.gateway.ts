@@ -1,4 +1,14 @@
-import { Logger, OnModuleInit, UnauthorizedException } from '@nestjs/common';
+import {
+  Logger,
+  OnModuleInit,
+  OnModuleDestroy,
+  UnauthorizedException,
+} from '@nestjs/common';
+import {
+  getAccessSessionUser,
+  type AccessTokenPayload,
+} from '../auth/access-session';
+import { SessionEventsService } from '../auth/session-events.service';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import {
@@ -18,8 +28,10 @@ import { UpdateOfferDto } from './dto/update-offer.dto';
 import { MessagingPresenceService } from './messaging-presence.service';
 import { MessagingService } from './messaging.service';
 
-type AuthenticatedSocket = Socket & {
+type AuthenticatedSocket = Omit<Socket, 'data'> & {
   data: {
+    sessionId?: string;
+    expiryTimer?: ReturnType<typeof setTimeout>;
     user?: {
       id: string;
       email: string;
@@ -37,9 +49,14 @@ type AuthenticatedSocket = Socket & {
   namespace: '/messaging',
 })
 export class MessagingGateway
-  implements OnGatewayConnection, OnGatewayDisconnect, OnModuleInit
+  implements
+    OnGatewayConnection,
+    OnGatewayDisconnect,
+    OnModuleInit,
+    OnModuleDestroy
 {
   private readonly logger = new Logger(MessagingGateway.name);
+  private unsubscribeSessionEvents?: () => void;
 
   @WebSocketServer()
   server!: Server;
@@ -50,14 +67,25 @@ export class MessagingGateway
     private readonly messagingService: MessagingService,
     private readonly presence: MessagingPresenceService,
     private readonly configService: ConfigService,
+    private readonly sessionEvents: SessionEventsService,
   ) {}
 
   onModuleInit() {
+    this.unsubscribeSessionEvents = this.sessionEvents.subscribe(
+      ({ userId, sessionId }) => {
+        const room = sessionId ? `session:${sessionId}` : `user:${userId}`;
+        this.server?.in(room).disconnectSockets(true);
+      },
+    );
     if (this.configService.get<string>('REDIS_URL')) {
       this.logger.log(
         'REDIS_URL is configured. Install @socket.io/redis-adapter and redis to enable horizontal Socket.IO pub/sub.',
       );
     }
+  }
+
+  onModuleDestroy() {
+    this.unsubscribeSessionEvents?.();
   }
 
   async handleConnection(client: AuthenticatedSocket) {
@@ -71,14 +99,9 @@ export class MessagingGateway
         throw new UnauthorizedException('Missing socket auth token');
       }
 
-      const payload = await this.jwtService.verifyAsync<{
-        sub: string;
-        email: string;
-        role: string;
-      }>(token);
-      const user = await this.prisma.user.findUnique({
-        where: { id: payload.sub },
-      });
+      const payload =
+        await this.jwtService.verifyAsync<AccessTokenPayload>(token);
+      const user = await getAccessSessionUser(this.prisma, payload);
 
       if (!user) {
         throw new UnauthorizedException('User no longer exists');
@@ -90,6 +113,16 @@ export class MessagingGateway
         displayName: user.displayName,
         role: user.role,
       };
+      client.data.sessionId = payload.sid;
+      await client.join(`session:${payload.sid}`);
+      await client.join(`user:${user.id}`);
+      if (payload.exp) {
+        client.data.expiryTimer = setTimeout(
+          () => client.disconnect(true),
+          Math.max(0, payload.exp * 1000 - Date.now()),
+        );
+        client.data.expiryTimer.unref();
+      }
       this.presence.markOnline(user.id, client.id);
       this.server.emit('presence:update', {
         userId: user.id,
@@ -102,6 +135,7 @@ export class MessagingGateway
   }
 
   handleDisconnect(client: AuthenticatedSocket) {
+    clearTimeout(client.data.expiryTimer);
     const user = client.data.user;
 
     if (!user) {
@@ -121,7 +155,7 @@ export class MessagingGateway
     @ConnectedSocket() client: AuthenticatedSocket,
     @MessageBody() body: { conversationId: string },
   ) {
-    const user = this.requireSocketUser(client);
+    const user = await this.requireSocketUser(client);
     await this.messagingService.findMessages(user.id, body.conversationId);
     await client.join(this.roomName(body.conversationId));
     return { conversationId: body.conversationId };
@@ -137,7 +171,7 @@ export class MessagingGateway
     },
     @Ack() ack?: (message: unknown) => void,
   ) {
-    const user = this.requireSocketUser(client);
+    const user = await this.requireSocketUser(client);
     const message = await this.messagingService.sendMessage(
       user.id,
       body.conversationId,
@@ -155,7 +189,7 @@ export class MessagingGateway
     @ConnectedSocket() client: AuthenticatedSocket,
     @MessageBody() body: { conversationId: string },
   ) {
-    const user = this.requireSocketUser(client);
+    const user = await this.requireSocketUser(client);
     const result = await this.messagingService.markRead(
       user.id,
       body.conversationId,
@@ -167,11 +201,11 @@ export class MessagingGateway
   }
 
   @SubscribeMessage('typing:start')
-  typingStart(
+  async typingStart(
     @ConnectedSocket() client: AuthenticatedSocket,
     @MessageBody() body: { conversationId: string },
   ) {
-    const user = this.requireSocketUser(client);
+    const user = await this.requireSocketUser(client);
     client.to(this.roomName(body.conversationId)).emit('typing:update', {
       conversationId: body.conversationId,
       userId: user.id,
@@ -181,11 +215,11 @@ export class MessagingGateway
   }
 
   @SubscribeMessage('typing:stop')
-  typingStop(
+  async typingStop(
     @ConnectedSocket() client: AuthenticatedSocket,
     @MessageBody() body: { conversationId: string },
   ) {
-    const user = this.requireSocketUser(client);
+    const user = await this.requireSocketUser(client);
     client.to(this.roomName(body.conversationId)).emit('typing:update', {
       conversationId: body.conversationId,
       userId: user.id,
@@ -205,7 +239,7 @@ export class MessagingGateway
     },
     @Ack() ack?: (message: unknown) => void,
   ) {
-    const user = this.requireSocketUser(client);
+    const user = await this.requireSocketUser(client);
     const result = await this.messagingService.updateOffer(
       user.id,
       body.messageId,
@@ -232,7 +266,7 @@ export class MessagingGateway
     },
     @Ack() ack?: (message: unknown) => void,
   ) {
-    const user = this.requireSocketUser(client);
+    const user = await this.requireSocketUser(client);
     const result = await this.messagingService.deleteMessage(
       user.id,
       body.messageId,
@@ -249,12 +283,20 @@ export class MessagingGateway
     return result;
   }
 
-  private requireSocketUser(client: AuthenticatedSocket) {
+  private async requireSocketUser(client: AuthenticatedSocket) {
     if (!client.data.user) {
       throw new UnauthorizedException('Socket is not authenticated');
     }
 
-    return client.data.user;
+    try {
+      const payload = await this.jwtService.verifyAsync<AccessTokenPayload>(
+        client.handshake.auth.token as string,
+      );
+      return await getAccessSessionUser(this.prisma, payload);
+    } catch {
+      client.disconnect(true);
+      throw new UnauthorizedException('Session is no longer active');
+    }
   }
 
   private roomName(conversationId: string) {

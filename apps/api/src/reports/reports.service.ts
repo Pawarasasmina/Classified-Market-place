@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  BadGatewayException,
   ConflictException,
   ForbiddenException,
   Injectable,
@@ -37,6 +38,7 @@ import {
   SendAdminReportEmailDto,
 } from './dto/send-admin-report-email.dto';
 import { UpdateListingReportDto } from './dto/update-listing-report.dto';
+import { buildFinanceReconciliation } from './finance-reconciliation';
 
 const listingReportInclude = {
   listing: {
@@ -61,6 +63,15 @@ const oneDayMs = 24 * 60 * 60 * 1000;
 const defaultMonitoringDays = 30;
 const reportEmailPreviewRowLimit = 10;
 const reportEmailPreviewColumnLimit = 6;
+const revenueTypes = [
+  TransactionType.LISTING_FEE,
+  TransactionType.BOOST_PURCHASE,
+  TransactionType.SELLER_LEVEL_UPGRADE,
+];
+
+function addMoney(total: number, amount: number) {
+  return new Prisma.Decimal(total).plus(amount).toNumber();
+}
 
 function normalizeOptionalText(value?: string | null) {
   const trimmed = value?.trim();
@@ -241,12 +252,17 @@ export class ReportsService {
       }),
       this.prisma.transaction.groupBy({
         by: ['status'],
-        where: { createdAt: rangeWhere },
+        where: {
+          currency: 'AED',
+          createdAt: rangeWhere,
+        },
         _count: { _all: true },
       }),
       this.prisma.transaction.groupBy({
         by: ['type'],
         where: {
+          currency: 'AED',
+          type: { in: revenueTypes },
           status: TransactionStatus.SUCCEEDED,
           createdAt: rangeWhere,
         },
@@ -254,6 +270,8 @@ export class ReportsService {
       }),
       this.prisma.transaction.aggregate({
         where: {
+          currency: 'AED',
+          type: { in: revenueTypes },
           status: TransactionStatus.SUCCEEDED,
           createdAt: rangeWhere,
         },
@@ -261,6 +279,8 @@ export class ReportsService {
       }),
       this.prisma.transaction.aggregate({
         where: {
+          currency: 'AED',
+          type: { in: revenueTypes },
           status: TransactionStatus.SUCCEEDED,
           createdAt: previousRangeWhere,
         },
@@ -420,7 +440,7 @@ export class ReportsService {
           statusCounts(Object.values(ListingStatus), listingStatusRows)
             .ACTIVE ?? 0,
         totalRevenue: revenue,
-        totalRevenueDelta: revenue - previousRevenue,
+        totalRevenueDelta: addMoney(revenue, -previousRevenue),
         openReports: totalOpenReports,
         activeBoosts,
       },
@@ -450,7 +470,7 @@ export class ReportsService {
       },
       commerce: {
         revenue,
-        revenueDelta: revenue - previousRevenue,
+        revenueDelta: addMoney(revenue, -previousRevenue),
         transactionStatuses: statusCounts(
           Object.values(TransactionStatus),
           transactionStatusRows,
@@ -685,7 +705,9 @@ export class ReportsService {
         this.prisma.transaction.groupBy({
           by: ['userId'],
           where: {
+            currency: 'AED',
             userId: { in: sellerIds },
+            type: { in: revenueTypes },
             status: TransactionStatus.SUCCEEDED,
             createdAt: rangeWhere,
           },
@@ -693,7 +715,10 @@ export class ReportsService {
         }),
         this.prisma.sellerRating.groupBy({
           by: ['sellerId'],
-          where: { sellerId: { in: sellerIds } },
+          where: {
+            sellerId: { in: sellerIds },
+            reviewStatus: SellerReviewStatus.APPROVED,
+          },
           _avg: { stars: true },
           _count: { _all: true },
         }),
@@ -995,7 +1020,9 @@ export class ReportsService {
         this.prisma.transaction.groupBy({
           by: ['userId'],
           where: {
+            currency: 'AED',
             userId: { in: sellerIds },
+            type: { in: revenueTypes },
             status: TransactionStatus.SUCCEEDED,
             createdAt: rangeWhere,
           },
@@ -1004,6 +1031,7 @@ export class ReportsService {
         this.prisma.transaction.groupBy({
           by: ['userId', 'type'],
           where: {
+            currency: 'AED',
             userId: { in: sellerIds },
             status: TransactionStatus.SUCCEEDED,
             type: {
@@ -1015,7 +1043,10 @@ export class ReportsService {
         }),
         this.prisma.sellerRating.groupBy({
           by: ['sellerId'],
-          where: { sellerId: { in: sellerIds } },
+          where: {
+            sellerId: { in: sellerIds },
+            reviewStatus: SellerReviewStatus.APPROVED,
+          },
           _avg: { stars: true },
           _count: { _all: true },
         }),
@@ -1222,7 +1253,10 @@ export class ReportsService {
         rank: index + 1,
       }));
     const topRows = rows.slice(0, take);
-    const totalRevenue = rows.reduce((sum, seller) => sum + seller.revenue, 0);
+    const totalRevenue = rows.reduce(
+      (sum, seller) => addMoney(sum, seller.revenue),
+      0,
+    );
     const totalViews = rows.reduce((sum, seller) => sum + seller.viewCount, 0);
     const totalInquiries = rows.reduce(
       (sum, seller) => sum + seller.inquiryCount,
@@ -1433,7 +1467,9 @@ export class ReportsService {
         this.prisma.transaction.groupBy({
           by: ['userId'],
           where: {
+            currency: 'AED',
             userId: { in: sellerIds },
+            type: { in: revenueTypes },
             status: TransactionStatus.SUCCEEDED,
             createdAt: rangeWhere,
           },
@@ -1441,7 +1477,10 @@ export class ReportsService {
         }),
         this.prisma.sellerRating.groupBy({
           by: ['sellerId'],
-          where: { sellerId: { in: sellerIds } },
+          where: {
+            sellerId: { in: sellerIds },
+            reviewStatus: SellerReviewStatus.APPROVED,
+          },
           _avg: { stars: true },
           _count: { _all: true },
         }),
@@ -2063,6 +2102,7 @@ export class ReportsService {
       this.prisma.transaction.groupBy({
         by: ['status'],
         where: {
+          currency: 'AED',
           type: TransactionType.LISTING_FEE,
           createdAt: rangeWhere,
         },
@@ -2107,6 +2147,8 @@ export class ReportsService {
           transactions: {
             where: {
               type: TransactionType.LISTING_FEE,
+              currency: 'AED',
+              createdAt: rangeWhere,
             },
             select: {
               id: true,
@@ -2271,17 +2313,26 @@ export class ReportsService {
           .filter(
             (transaction) => transaction.status === TransactionStatus.SUCCEEDED,
           )
-          .reduce((sum, transaction) => sum + toNumber(transaction.amount), 0);
+          .reduce(
+            (sum, transaction) => addMoney(sum, toNumber(transaction.amount)),
+            0,
+          );
         const pendingAmount = listing.transactions
           .filter(
             (transaction) => transaction.status === TransactionStatus.PENDING,
           )
-          .reduce((sum, transaction) => sum + toNumber(transaction.amount), 0);
+          .reduce(
+            (sum, transaction) => addMoney(sum, toNumber(transaction.amount)),
+            0,
+          );
         const refundedAmount = listing.transactions
           .filter(
             (transaction) => transaction.status === TransactionStatus.REFUNDED,
           )
-          .reduce((sum, transaction) => sum + toNumber(transaction.amount), 0);
+          .reduce(
+            (sum, transaction) => addMoney(sum, toNumber(transaction.amount)),
+            0,
+          );
         const latestPayment = listing.transactions[0] ?? null;
 
         category.paidListings += 1;
@@ -2433,23 +2484,27 @@ export class ReportsService {
       walletPaymentStatusRows,
       wallets,
     ] = await Promise.all([
-      this.prisma.walletAccount.count(),
+      this.prisma.walletAccount.count({ where: { currency: 'AED' } }),
       this.prisma.walletAccount.count({
         where: {
+          currency: 'AED',
           balance: { gt: 0 },
         },
       }),
       this.prisma.walletAccount.count({
         where: {
+          currency: 'AED',
           balance: 0,
         },
       }),
       this.prisma.walletAccount.aggregate({
+        where: { currency: 'AED' },
         _sum: { balance: true },
         _avg: { balance: true },
       }),
       this.prisma.walletLedger.aggregate({
         where: {
+          currency: 'AED',
           createdAt: rangeWhere,
           amount: { gt: 0 },
         },
@@ -2458,6 +2513,7 @@ export class ReportsService {
       }),
       this.prisma.walletLedger.aggregate({
         where: {
+          currency: 'AED',
           createdAt: rangeWhere,
           amount: { lt: 0 },
         },
@@ -2467,6 +2523,7 @@ export class ReportsService {
       this.prisma.walletLedger.groupBy({
         by: ['type'],
         where: {
+          currency: 'AED',
           createdAt: rangeWhere,
         },
         _count: { _all: true },
@@ -2475,6 +2532,7 @@ export class ReportsService {
       this.prisma.transaction.groupBy({
         by: ['status'],
         where: {
+          currency: 'AED',
           type: TransactionType.WALLET_TOP_UP,
           createdAt: rangeWhere,
         },
@@ -2484,6 +2542,7 @@ export class ReportsService {
       this.prisma.transaction.groupBy({
         by: ['status'],
         where: {
+          currency: 'AED',
           provider: 'wallet',
           createdAt: rangeWhere,
         },
@@ -2491,6 +2550,7 @@ export class ReportsService {
         _sum: { amount: true },
       }),
       this.prisma.walletAccount.findMany({
+        where: { currency: 'AED' },
         select: {
           id: true,
           userId: true,
@@ -2511,6 +2571,7 @@ export class ReportsService {
           },
           ledger: {
             where: {
+              currency: 'AED',
               createdAt: rangeWhere,
             },
             select: {
@@ -2537,7 +2598,6 @@ export class ReportsService {
               },
             },
             orderBy: { createdAt: 'desc' },
-            take: 10,
           },
         },
         orderBy: [{ balance: 'desc' }, { updatedAt: 'desc' }],
@@ -2595,12 +2655,12 @@ export class ReportsService {
 
       for (const entry of wallet.ledger) {
         const amount = toNumber(entry.amount);
-        netMovement += amount;
+        netMovement = addMoney(netMovement, amount);
 
         if (amount > 0) {
-          creditTotal += amount;
+          creditTotal = addMoney(creditTotal, amount);
         } else {
-          debitTotal += Math.abs(amount);
+          debitTotal = addMoney(debitTotal, Math.abs(amount));
         }
       }
 
@@ -2620,7 +2680,7 @@ export class ReportsService {
         ledgerEntryCount: wallet.ledger.length,
         latestLedgerAt: latestLedger?.createdAt ?? null,
         latestLedgerType: latestLedger?.type ?? null,
-        ledger: wallet.ledger.map((entry) => ({
+        ledger: wallet.ledger.slice(0, 10).map((entry) => ({
           id: entry.id,
           type: entry.type,
           amount: toNumber(entry.amount),
@@ -2659,7 +2719,7 @@ export class ReportsService {
         debits: debitAggregate._count._all,
         creditAmount,
         debitAmount,
-        netMovement: creditAmount - debitAmount,
+        netMovement: addMoney(creditAmount, -debitAmount),
         byType: movementByType,
       },
       topUps: {
@@ -2704,6 +2764,7 @@ export class ReportsService {
       TransactionType.BOOST_PURCHASE,
     ];
     const incomeTransactionWhere = {
+      currency: 'AED',
       type: { in: incomeTypes },
       listingId: { not: null },
       createdAt: rangeWhere,
@@ -3013,32 +3074,35 @@ export class ReportsService {
         category.transactionCount += 1;
 
         if (transaction.status === TransactionStatus.SUCCEEDED) {
-          listingRevenue += amount;
-          category.revenue += amount;
+          listingRevenue = addMoney(listingRevenue, amount);
+          category.revenue = addMoney(category.revenue, amount);
           category.successfulPayments += 1;
 
           if (transaction.provider === 'wallet') {
-            category.walletRevenue += amount;
+            category.walletRevenue = addMoney(category.walletRevenue, amount);
           } else {
-            category.gatewayRevenue += amount;
+            category.gatewayRevenue = addMoney(category.gatewayRevenue, amount);
           }
 
           if (transaction.type === TransactionType.LISTING_FEE) {
-            listingFeeRevenue += amount;
-            category.listingFeeRevenue += amount;
+            listingFeeRevenue = addMoney(listingFeeRevenue, amount);
+            category.listingFeeRevenue = addMoney(
+              category.listingFeeRevenue,
+              amount,
+            );
             hasListingFeeRevenue = true;
           }
 
           if (transaction.type === TransactionType.BOOST_PURCHASE) {
-            boostRevenue += amount;
-            category.boostRevenue += amount;
+            boostRevenue = addMoney(boostRevenue, amount);
+            category.boostRevenue = addMoney(category.boostRevenue, amount);
             hasBoostRevenue = true;
           }
         }
 
         if (transaction.status === TransactionStatus.PENDING) {
-          pendingAmount += amount;
-          category.pendingRevenue += amount;
+          pendingAmount = addMoney(pendingAmount, amount);
+          category.pendingRevenue = addMoney(category.pendingRevenue, amount);
           category.pendingPayments += 1;
         }
 
@@ -3047,8 +3111,8 @@ export class ReportsService {
         }
 
         if (transaction.status === TransactionStatus.REFUNDED) {
-          refundedAmount += amount;
-          category.refundedRevenue += amount;
+          refundedAmount = addMoney(refundedAmount, amount);
+          category.refundedRevenue = addMoney(category.refundedRevenue, amount);
           category.refundedPayments += 1;
         }
 
@@ -3245,6 +3309,7 @@ export class ReportsService {
       this.prisma.transaction.groupBy({
         by: ['status'],
         where: {
+          currency: 'AED',
           type: TransactionType.BOOST_PURCHASE,
           createdAt: rangeWhere,
         },
@@ -3254,6 +3319,7 @@ export class ReportsService {
       this.prisma.transaction.groupBy({
         by: ['provider'],
         where: {
+          currency: 'AED',
           type: TransactionType.BOOST_PURCHASE,
           status: TransactionStatus.SUCCEEDED,
           createdAt: rangeWhere,
@@ -3290,7 +3356,18 @@ export class ReportsService {
       }),
       this.prisma.boost.findMany({
         where: {
-          createdAt: rangeWhere,
+          OR: [
+            { createdAt: rangeWhere },
+            {
+              transaction: {
+                is: {
+                  type: TransactionType.BOOST_PURCHASE,
+                  currency: 'AED',
+                  createdAt: rangeWhere,
+                },
+              },
+            },
+          ],
         },
         select: {
           id: true,
@@ -3353,7 +3430,6 @@ export class ReportsService {
           },
         },
         orderBy: [{ createdAt: 'desc' }],
-        take,
       }),
     ]);
     const transactionCounts = statusCounts(
@@ -3425,11 +3501,18 @@ export class ReportsService {
       }
     >();
 
+    const countedTransactions = new Set<string>();
     for (const boost of boosts) {
       const revenue =
-        boost.transaction?.status === TransactionStatus.SUCCEEDED
+        boost.transaction?.status === TransactionStatus.SUCCEEDED &&
+        boost.transaction.currency === 'AED' &&
+        boost.transaction.createdAt >= from &&
+        boost.transaction.createdAt <= to &&
+        !countedTransactions.has(boost.transaction.id)
           ? toNumber(boost.transaction.amount)
           : 0;
+      if (revenue && boost.transaction)
+        countedTransactions.add(boost.transaction.id);
       const packageKey = boost.package?.id ?? 'unpackaged';
       const packageStats = packageMap.get(packageKey) ?? {
         id: boost.package?.id ?? null,
@@ -3460,12 +3543,12 @@ export class ReportsService {
       };
 
       packageStats.purchases += 1;
-      packageStats.revenue += revenue;
+      packageStats.revenue = addMoney(packageStats.revenue, revenue);
       packageStats.viewCount += boost._count.views;
-      placementStats.revenue += revenue;
+      placementStats.revenue = addMoney(placementStats.revenue, revenue);
       placementStats.viewCount += boost._count.views;
       listingStats.boosts += 1;
-      listingStats.revenue += revenue;
+      listingStats.revenue = addMoney(listingStats.revenue, revenue);
       listingStats.viewCount += boost._count.views;
 
       if (boost.status === BoostStatus.ACTIVE) {
@@ -3507,10 +3590,21 @@ export class ReportsService {
       },
       commerce: {
         revenue,
+        attributedRevenue: [...packageMap.values()].reduce(
+          (sum, item) => addMoney(sum, item.revenue),
+          0,
+        ),
+        unattributedRevenue: addMoney(
+          revenue,
+          -[...packageMap.values()].reduce(
+            (sum, item) => addMoney(sum, item.revenue),
+            0,
+          ),
+        ),
         pendingRevenue: transactionSums.PENDING,
         refundedRevenue: transactionSums.REFUNDED,
         walletRevenue,
-        gatewayRevenue: Math.max(revenue - walletRevenue, 0),
+        gatewayRevenue: Math.max(addMoney(revenue, -walletRevenue), 0),
         averageOrderValue: transactionCounts.SUCCEEDED
           ? Number((revenue / transactionCounts.SUCCEEDED).toFixed(2))
           : 0,
@@ -3544,7 +3638,7 @@ export class ReportsService {
             first.title.localeCompare(second.title),
         )
         .slice(0, take),
-      rows: boosts.map((boost) => ({
+      rows: boosts.slice(0, take).map((boost) => ({
         id: boost.id,
         placement: boost.placement,
         status: boost.status,
@@ -3578,6 +3672,75 @@ export class ReportsService {
             }
           : null,
       })),
+    };
+  }
+
+  async getFinanceReconciliation(query: QueryAdminMonitoringDto) {
+    const { from, to } = this.resolveMonitoringRange(query);
+    if (to.getTime() - from.getTime() > 365 * oneDayMs) {
+      throw new BadRequestException(
+        'Finance report range must not exceed 365 days',
+      );
+    }
+    const { transactions, wallets, ledgerTotals } =
+      await this.prisma.$transaction(
+        async (tx) => {
+          const transactions = await tx.transaction.findMany({
+            where: { createdAt: { gte: from, lte: to } },
+            include: {
+              listing: { select: { sellerId: true, categoryId: true } },
+              boosts: { select: { id: true } },
+              walletLedgers: {
+                select: {
+                  amount: true,
+                  currency: true,
+                  wallet: { select: { userId: true } },
+                },
+              },
+            },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          });
+          const wallets = await tx.walletAccount.findMany({
+            select: { id: true, userId: true, currency: true, balance: true },
+          });
+          const ledgerTotals = await tx.walletLedger.groupBy({
+            by: ['walletId', 'currency'],
+            _sum: { amount: true },
+          });
+          return { transactions, wallets, ledgerTotals };
+        },
+        {
+          isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+          timeout: 30000,
+        },
+      );
+    const walletBalances = wallets.map((wallet) => {
+      const matching = ledgerTotals.filter((row) => row.walletId === wallet.id);
+      const ledgerBalance = matching
+        .filter((row) => row.currency === wallet.currency)
+        .reduce(
+          (sum, row) => sum.plus(row._sum.amount ?? 0),
+          new Prisma.Decimal(0),
+        );
+      return {
+        walletId: wallet.id,
+        userId: wallet.userId,
+        currency: wallet.currency,
+        balance: wallet.balance.toFixed(2),
+        ledgerBalance: ledgerBalance.toFixed(2),
+        difference: wallet.balance.minus(ledgerBalance).toFixed(2),
+        foreignCurrencyLedger: matching.some(
+          (row) => row.currency !== wallet.currency,
+        ),
+      };
+    });
+    return {
+      generatedAt: new Date(),
+      range: { from, to },
+      policy:
+        'Transaction creation date, inclusive UTC bounds; current status at generation. Revenue = succeeded listing fees + boost purchases + seller upgrades. Top-ups and adjustments are not revenue. Refunded charges are shown separately. Each currency is reconciled independently. Seller upgrades use the not-applicable listing/category bucket. All matching transactions are included; no preview limit.',
+      ...buildFinanceReconciliation(transactions),
+      walletBalances,
     };
   }
 
@@ -3633,6 +3796,21 @@ export class ReportsService {
         html: content.html,
         attachments,
       });
+
+      const acceptedRecipients = new Set(
+        delivery.accepted.map((email) => email.trim().toLowerCase()),
+      );
+      if (
+        delivery.enabled &&
+        (delivery.rejected.length > 0 ||
+          dto.recipients.some(
+            (email) => !acceptedRecipients.has(email.trim().toLowerCase()),
+          ))
+      ) {
+        throw new BadGatewayException(
+          'The mail service did not accept the report for every recipient. Check the recipient addresses and delivery logs before retrying.',
+        );
+      }
 
       this.logAdminReportEmailAudit(
         delivery.enabled
@@ -3786,6 +3964,10 @@ export class ReportsService {
     filters: AdminReportEmailFiltersDto,
   ) {
     switch (reportType) {
+      case AdminReportEmailType.RECONCILIATION:
+        return this.getFinanceReconciliation(
+          this.buildMonitoringEmailQuery(filters),
+        );
       case AdminReportEmailType.MONITORING:
         return this.getAdminMonitoring(this.buildMonitoringEmailQuery(filters));
       case AdminReportEmailType.ACTIVE_LISTINGS:
@@ -4371,9 +4553,7 @@ export class ReportsService {
       ...rows.map((row) => {
         const record = row as Record<string, unknown>;
 
-        return columns.map((column) =>
-          this.escapeCsvValue(this.formatReportValue(record[column])),
-        );
+        return columns.map((column) => this.escapeCsvValue(record[column]));
       }),
     ];
 
@@ -4594,7 +4774,7 @@ export class ReportsService {
       .replace(/\b\w/g, (letter) => letter.toUpperCase());
   }
 
-  private formatReportValue(value: unknown) {
+  private formatReportValue(value: unknown): string {
     if (value === null || value === undefined) {
       return '';
     }
@@ -4640,11 +4820,21 @@ export class ReportsService {
         : this.formatReportValue(displayValue);
     }
 
-    return String(value);
+    return typeof value === 'bigint' ||
+      typeof value === 'symbol' ||
+      typeof value === 'function'
+      ? String(value)
+      : '[object]';
   }
 
   private escapeCsvValue(value: unknown) {
-    const text = this.formatReportValue(value);
+    const valueText =
+      typeof value === 'number' ? String(value) : this.formatReportValue(value);
+    const numeric = /^-?\d+(\.\d+)?$/.test(valueText);
+    const text =
+      typeof value === 'string' && !numeric && /^\s*[=+@-]/.test(valueText)
+        ? `'${valueText}`
+        : valueText;
 
     if (/[",\n\r]/.test(text)) {
       return `"${text.replace(/"/g, '""')}"`;

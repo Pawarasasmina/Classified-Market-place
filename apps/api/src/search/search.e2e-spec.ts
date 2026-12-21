@@ -10,6 +10,7 @@ import {
 import { ElasticsearchService } from './elasticsearch.service';
 import { SearchController } from './search.controller';
 import { SearchService } from './search.service';
+import { PrismaService } from '../prisma/prisma.service';
 
 type MockElasticsearchService = {
   isAvailable: jest.MockedFunction<() => Promise<boolean>>;
@@ -137,6 +138,10 @@ describe('SearchController e2e', () => {
       controllers: [SearchController],
       providers: [
         SearchService,
+        {
+          provide: PrismaService,
+          useValue: { user: { findMany: jest.fn().mockResolvedValue([]) } },
+        },
         {
           provide: ElasticsearchService,
           useValue: elasticsearchService,

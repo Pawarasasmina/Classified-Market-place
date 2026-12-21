@@ -5,6 +5,9 @@ import { RatingsService } from './ratings.service';
 describe('RatingsService', () => {
   let prisma: {
     listing: { findUnique: jest.Mock };
+    conversation: { findFirst: jest.Mock };
+    $transaction: jest.Mock;
+    $queryRaw: jest.Mock;
     sellerRating: {
       aggregate: jest.Mock;
       count: jest.Mock;
@@ -25,6 +28,11 @@ describe('RatingsService', () => {
 
   beforeEach(() => {
     prisma = {
+      conversation: {
+        findFirst: jest.fn().mockResolvedValue({ id: 'conversation' }),
+      },
+      $transaction: jest.fn(),
+      $queryRaw: jest.fn().mockResolvedValue([]),
       listing: {
         findUnique: jest.fn().mockResolvedValue({
           id: 'listing-1',
@@ -36,7 +44,7 @@ describe('RatingsService', () => {
       sellerRating: {
         aggregate: jest.fn().mockResolvedValue({
           _avg: { stars: 4.5 },
-          _count: { _all: 2 },
+          _count: { _all: 2, review: 1 },
         }),
         count: jest.fn().mockResolvedValue(1),
         delete: jest.fn().mockResolvedValue({ id: 'rating-1' }),
@@ -58,6 +66,9 @@ describe('RatingsService', () => {
         update: jest.fn().mockResolvedValue({ id: 'seller-1' }),
       },
     };
+    prisma.$transaction.mockImplementation((work: (tx: unknown) => unknown) =>
+      work(prisma),
+    );
     notifications = {
       notifySellerRated: jest.fn().mockResolvedValue({ id: 'notification-1' }),
     };
@@ -131,6 +142,7 @@ describe('RatingsService', () => {
       listingId: 'listing-1',
       stars: 5,
       review: null,
+      reviewStatus: SellerReviewStatus.APPROVED,
     });
 
     await service.upsertListingRating(
@@ -150,6 +162,7 @@ describe('RatingsService', () => {
       listingId: 'listing-1',
       stars: 5,
       review: null,
+      reviewStatus: SellerReviewStatus.APPROVED,
     });
 
     await service.upsertListingRating(
@@ -173,7 +186,7 @@ describe('RatingsService', () => {
     expect(notifications.notifySellerRated).toHaveBeenCalledWith(
       expect.objectContaining({
         ratingId: 'rating-1',
-        review: 'Smooth transaction and helpful seller.',
+        review: null,
         reviewStatus: SellerReviewStatus.PENDING,
         updated: true,
       }),
@@ -236,7 +249,7 @@ describe('RatingsService', () => {
     ).rejects.toBeInstanceOf(NotFoundException);
   });
 
-  it('deletes an owned rating and recalculates seller reputation', async () => {
+  it('withdraws an owned rating and recalculates seller reputation', async () => {
     prisma.sellerRating.findUnique.mockResolvedValue({
       id: 'rating-1',
       sellerId: 'seller-1',
@@ -247,7 +260,7 @@ describe('RatingsService', () => {
     });
     prisma.sellerRating.aggregate.mockResolvedValue({
       _avg: { stars: null },
-      _count: { _all: 0 },
+      _count: { _all: 0, review: 0 },
     });
     prisma.sellerRating.count.mockResolvedValue(0);
 
@@ -264,9 +277,14 @@ describe('RatingsService', () => {
       },
     });
 
-    expect(prisma.sellerRating.delete).toHaveBeenCalledWith({
-      where: { id: 'rating-1' },
-    });
+    expect(prisma.sellerRating.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'rating-1' },
+        data: expect.objectContaining({
+          reviewStatus: SellerReviewStatus.HIDDEN,
+        }),
+      }),
+    );
     expect(prisma.user.update).toHaveBeenCalledWith({
       where: { id: 'seller-1' },
       data: { reputationScore: 0 },
@@ -291,6 +309,10 @@ describe('RatingsService', () => {
     prisma.sellerRating.findUnique.mockResolvedValue({
       id: 'rating-1',
       review: 'Helpful seller.',
+      sellerId: 'seller-1',
+      raterId: 'buyer-1',
+      listingId: 'listing-1',
+      reviewStatus: SellerReviewStatus.PENDING,
     });
 
     await service.moderateReview({ id: 'admin-1' }, 'rating-1', {
@@ -310,10 +332,14 @@ describe('RatingsService', () => {
     );
   });
 
-  it('lets admins delete only the written review while keeping the rating', async () => {
+  it('lets admins remove content and hide its retained rating row', async () => {
     prisma.sellerRating.findUnique.mockResolvedValue({
       id: 'rating-1',
       review: 'Helpful seller.',
+      sellerId: 'seller-1',
+      raterId: 'buyer-1',
+      listingId: 'listing-1',
+      reviewStatus: SellerReviewStatus.PENDING,
     });
 
     await service.deleteReview({ id: 'admin-1' }, 'rating-1');
@@ -323,8 +349,8 @@ describe('RatingsService', () => {
         where: { id: 'rating-1' },
         data: expect.objectContaining({
           review: null,
-          reviewStatus: SellerReviewStatus.APPROVED,
-          reviewModerationNote: null,
+          reviewStatus: SellerReviewStatus.HIDDEN,
+          reviewModerationNote: 'Removed by moderator',
           reviewModeratedById: 'admin-1',
         }),
       }),

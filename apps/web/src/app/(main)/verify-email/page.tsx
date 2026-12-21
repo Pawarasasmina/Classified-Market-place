@@ -14,6 +14,7 @@ type VerifyEmailPageProps = {
     preview?: string;
     email?: string;
     registered?: string;
+    delivery?: string;
   }>;
 };
 
@@ -28,7 +29,7 @@ export default async function VerifyEmailPage(props: VerifyEmailPageProps) {
         <p className="section-eyebrow">Email verification</p>
         <h1 className="mt-3 text-3xl font-black text-white">Verify your email.</h1>
         <p className="mt-2 text-[#d7d9ea]">
-          Check your inbox for the verification link. Dev mode can also show the link directly.
+          Check your inbox for the verification link. You can request a new email below.
         </p>
       </div>
 
@@ -38,19 +39,14 @@ export default async function VerifyEmailPage(props: VerifyEmailPageProps) {
             token={searchParams.token}
             nextPath={nextPath}
           />
-        ) : searchParams.preview ? (
-          <div className="panel text-sm text-[var(--muted)]">
-            Dev verification link: {searchParams.preview}
-          </div>
         ) : null}
 
         {!searchParams.token && searchParams.registered ? (
           <div className="panel">
             <p className="text-sm font-semibold text-[var(--muted)]">
-              We sent a verification email
-              {searchParams.email ? ` to ${searchParams.email}` : ""}. Open that
-              link to verify your account. After verification, we will sign you in
-              automatically.
+              Account created{searchParams.email ? ` for ${searchParams.email}` : ""}.{" "}
+              {searchParams.delivery === "sandbox" ? "Verification email was accepted by Mailtrap Email Sandbox. Open the Mailtrap test inbox associated with this application's SMTP credentials. It will not arrive in your personal inbox." : searchParams.delivery === "failed" ? "The verification email could not be delivered. Request a new email below or contact support." : searchParams.delivery === "accepted" ? "The verification email was accepted by the mail service. Check your inbox and spam folder." : "Use the verification link from the configured email inbox to finish registering. You can request a new email below."}
+              {" "}Opening a valid verification link will verify your account and sign you in.
             </p>
             <Link
               href="/login"

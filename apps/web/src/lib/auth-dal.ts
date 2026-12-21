@@ -3,41 +3,22 @@ import "server-only";
 import { unstable_noStore as noStore } from "next/cache";
 import { redirect } from "next/navigation";
 import { cache } from "react";
+import { headers } from "next/headers";
 import {
   fetchCurrentUser,
   MarketplaceApiError,
-  refreshSession,
 } from "@/lib/marketplace-api";
 import { appendNextParam, getPhoneVerificationPath } from "@/lib/redirects";
+import { canAccessAdminPath } from "@/lib/admin-navigation";
 import {
-  clearAccessToken,
   getAccessToken,
   getRefreshToken,
-  setSessionTokens,
 } from "@/lib/session";
 
-function shouldClearSessionForRefreshError(error: unknown) {
-  return (
-    error instanceof MarketplaceApiError &&
-    (error.status === 401 || error.status === 403)
-  );
-}
-
-async function refreshSessionContext(refreshToken: string) {
-  try {
-    const refreshed = await refreshSession(refreshToken);
-    await setSessionTokens(refreshed).catch(() => null);
-    return {
-      accessToken: refreshed.accessToken,
-      user: refreshed.user,
-    };
-  } catch (error) {
-    if (shouldClearSessionForRefreshError(error)) {
-      await clearAccessToken().catch(() => null);
-    }
-
-    return null;
-  }
+async function refreshSessionContext() {
+  const nextPath = (await headers()).get("x-marketplace-path") ?? "/";
+  // Server component rendering cannot persist rotated credentials. The route can.
+  redirect(appendNextParam("/api/auth/refresh", nextPath));
 }
 
 const readSessionContext = cache(async () => {
@@ -50,7 +31,7 @@ const readSessionContext = cache(async () => {
       return null;
     }
 
-    return refreshSessionContext(refreshToken);
+    return refreshSessionContext();
   }
 
   try {
@@ -64,14 +45,15 @@ const readSessionContext = cache(async () => {
         return null;
       }
 
-      return refreshSessionContext(refreshToken);
+      return refreshSessionContext();
     }
 
     if (
       error instanceof MarketplaceApiError &&
       error.status === 503
     ) {
-      return null;
+      const nextPath = (await headers()).get("x-marketplace-path") ?? "/";
+      redirect(`${appendNextParam("/api/auth/refresh", nextPath)}&unavailable=1`);
     }
 
     throw error;
@@ -93,6 +75,11 @@ export async function requireSessionContext(nextPath = "/") {
 
   if (!session) {
     redirect(appendNextParam("/login", nextPath));
+  }
+
+  const pathname = nextPath.split("?")[0];
+  if ((pathname === "/admin" || pathname.startsWith("/admin/")) && !canAccessAdminPath(session.user.role, nextPath)) {
+    redirect("/");
   }
 
   return session;

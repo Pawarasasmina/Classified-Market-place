@@ -8,7 +8,7 @@ export function getSafeNextPath(
     return fallback;
   }
 
-  if (!input.startsWith("/") || input.startsWith("//")) {
+  if (!input.startsWith("/") || input.startsWith("//") || /[\\\u0000-\u001f]/.test(input)) {
     return fallback;
   }
 

@@ -17,6 +17,7 @@ import {
   fetchListings,
   fetchMySavedListings,
   fetchMySellerRating,
+  fetchSellerRatingEligibility,
   recordListingView,
   fetchSellerProfile,
   fetchSellerReviews,
@@ -185,15 +186,17 @@ export default async function ListingDetailPage(props: ListingDetailPageProps) {
     await recordListingView(listing.id).catch(() => null);
   }
 
-  const canRate =
+  const canConsiderRating =
     Boolean(session) &&
     !isOwner &&
     !hasAnyAdminPermission(session?.user.role) &&
     (listing.status === "Active" || listing.status === "Sold");
-  const myRating =
-    canRate && session
-      ? await fetchMySellerRating(session.accessToken, listing.id)
-      : null;
+  const [eligibility, myRating] = canConsiderRating && session
+    ? await Promise.all([
+        fetchSellerRatingEligibility(session.accessToken, listing.id),
+        fetchMySellerRating(session.accessToken, listing.id),
+      ]) : [null, null];
+  const canRate = canConsiderRating && (eligibility?.eligible || Boolean(myRating));
   const ratingReturnTo = previewHref(
     `/listings/${listing.id}`,
     customerPreview,
@@ -538,7 +541,7 @@ export default async function ListingDetailPage(props: ListingDetailPageProps) {
                 Seller rating
               </p>
               <p className="mt-3 text-sm leading-6 text-[var(--muted)]">
-                Sign in to rate this seller after viewing their listing.
+                Sign in to rate this seller after a qualifying conversation or accepted offer.
               </p>
               <Link
                 href={`/login?next=${encodeURIComponent(ratingReturnTo)}`}
@@ -553,12 +556,17 @@ export default async function ListingDetailPage(props: ListingDetailPageProps) {
               returnTo={ratingReturnTo}
               existingStars={myRating?.stars}
               existingReview={myRating?.review}
+              eligible={eligibility?.eligible ?? false}
+              eligibilityReason={eligibility?.reason}
+              reviewStatus={myRating?.reviewStatus}
               result={searchParams.rating}
               message={searchParams.message}
             />
+          ) : eligibility && !eligibility.eligible ? (
+            <div className="listing-detail-side-panel text-sm text-[var(--muted)]">{eligibility.reason}</div>
           ) : isOwner ? (
             <div className="listing-detail-side-panel text-sm text-[var(--muted)]">
-              Customers can rate your seller profile from your active listings.
+              Buyers can rate after a two-way listing conversation or an accepted offer.
             </div>
           ) : null}
 

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { arePaidSellerActionsEnabled } from "@/lib/seller-pilot";
 import { upgradeSellerPrivilegeAction } from "@/app/(main)/actions";
 import { SellerRatingSummary } from "@/components/marketplace/seller-rating-summary";
 import type {
@@ -339,6 +340,9 @@ function getListingPaymentInfo(
   listing: MarketplaceListing,
   listingFeeTransactions: Map<string, MarketplaceTransaction>,
 ) {
+  if (listing.status === 'Pending' && !listing.approvedAt) {
+    return { amountLabel: 'No payment due before approval', createdLabel: null, detail: 'Awaiting admin review', label: 'Under review', tone: 'text-[var(--muted)]', transaction: undefined };
+  }
   const transaction = listingFeeTransactions.get(listing.id);
   const status = transaction
     ? transaction.status
@@ -550,7 +554,7 @@ export function SellerTierUpgradesPanel({
   returnTo: string;
   upgradeOptions: ApiSellerPrivilegeTier[];
 }) {
-  if (upgradeOptions.length === 0) {
+  if (!arePaidSellerActionsEnabled() || upgradeOptions.length === 0) {
     return null;
   }
 

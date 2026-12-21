@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { arePaidSellerActionsEnabled } from "@/lib/seller-pilot";
 import { walletTopUpAction } from "@/app/(main)/actions";
 import { ListingPaymentStatusPanel } from "@/components/marketplace/seller-workspace-panels";
 import { requireSessionContext } from "@/lib/auth-dal";
@@ -38,11 +39,12 @@ function humanizeLedgerType(type: string) {
 }
 
 export default async function WalletPage() {
+  const paidActionsEnabled = arePaidSellerActionsEnabled();
   const { accessToken } = await requireSessionContext("/wallet");
   const [wallet, transactions, boostPackages, listings, listingFeeTransactions] = await Promise.all([
     fetchMyWallet(accessToken),
     fetchMyTransactions(accessToken, { take: 12 }),
-    fetchBoostPackages(),
+    paidActionsEnabled ? fetchBoostPackages() : Promise.resolve([]),
     fetchMyListings(accessToken),
     fetchMyTransactions(accessToken, {
       take: 100,
@@ -117,7 +119,7 @@ export default async function WalletPage() {
                 View all transactions
               </Link>
             </div>
-            <form
+            {paidActionsEnabled ? <form
               action={walletTopUpAction}
               className="mt-5 grid gap-2 sm:max-w-sm"
             >
@@ -144,7 +146,7 @@ export default async function WalletPage() {
               <button className="action-primary px-3 py-2 text-sm font-black">
                 Top up wallet
               </button>
-            </form>
+            </form> : <p className="mt-4 text-sm text-[var(--muted)]">Free pilot: purchases and wallet top-ups are unavailable. Your balance and history remain visible.</p>}
           </div>
 
           <div className="grid gap-2">

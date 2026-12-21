@@ -180,7 +180,7 @@ export class NotificationsService {
   constructor(private readonly prisma: PrismaService) {}
 
   async createNotification(input: CreateNotificationInput) {
-    return this.prisma.notification.create({
+    const notification = await this.prisma.notification.create({
       data: {
         userId: input.userId,
         actorId: input.actorId ?? undefined,
@@ -195,6 +195,7 @@ export class NotificationsService {
       },
       include: notificationInclude,
     });
+    return this.redactRatingNotification(notification);
   }
 
   async create(input: CreateNotificationInput) {
@@ -325,32 +326,16 @@ export class NotificationsService {
   }
 
   async notifySellerRated(input: NotifySellerRatedInput) {
-    const hasReview = Boolean(input.review);
-
     return this.createNotification({
       userId: input.userId,
       actorId: input.actorId,
       listingId: input.listingId,
       type: NotificationType.RATING,
-      title: hasReview
-        ? input.updated
-          ? 'Customer review updated'
-          : 'New customer review'
-        : input.updated
-          ? 'Seller rating updated'
-          : 'New seller rating',
-      body: hasReview
-        ? this.getSellerReviewNotificationBody(input)
-        : `${input.listingTitle} received ${input.stars} out of 5 stars.`,
-      metadata: {
-        deepLink: hasReview ? '/my-listings' : `/listings/${input.listingId}`,
-        ratingId: input.ratingId,
-        stars: input.stars,
-        review: input.review ?? null,
-        reviewStatus: input.reviewStatus ?? null,
-        averageRating: input.averageRating,
-        ratingCount: input.ratingCount,
-      },
+      title: input.updated
+        ? 'Customer feedback updated'
+        : 'New customer feedback',
+      body: 'Seller feedback was updated. Approved feedback is available on the seller profile.',
+      metadata: { deepLink: '/my-listings', ratingId: input.ratingId },
     });
   }
 
@@ -417,7 +402,7 @@ export class NotificationsService {
   async findMine(userId: string, query: QueryNotificationsDto) {
     const take = query.take ?? 25;
 
-    return this.prisma.notification.findMany({
+    const notifications = await this.prisma.notification.findMany({
       where: this.buildUserNotificationWhere(userId, query),
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take,
@@ -429,6 +414,9 @@ export class NotificationsService {
         : {}),
       include: notificationInclude,
     });
+    return notifications.map((notification) =>
+      this.redactRatingNotification(notification),
+    );
   }
 
   async getUnreadCount(userId: string) {
@@ -462,13 +450,14 @@ export class NotificationsService {
 
     const read = dto.read ?? true;
 
-    return this.prisma.notification.update({
+    const updated = await this.prisma.notification.update({
       where: { id: notificationId },
       data: {
         readAt: read ? (notification.readAt ?? new Date()) : null,
       },
       include: notificationInclude,
     });
+    return this.redactRatingNotification(updated);
   }
 
   async markAllRead(userId: string) {
@@ -556,13 +545,29 @@ export class NotificationsService {
     }
   }
 
-  private getSellerReviewNotificationBody(input: NotifySellerRatedInput) {
-    const moderationNote =
-      input.reviewStatus === SellerReviewStatus.PENDING
-        ? ' It is pending moderation before public display.'
-        : '';
-
-    return `${input.listingTitle} received a ${input.stars} out of 5 star customer review.${moderationNote}`;
+  private redactRatingNotification<
+    T extends {
+      type: NotificationType;
+      body: string | null;
+      metadata: Prisma.JsonValue;
+    },
+  >(notification: T): T {
+    if (notification.type !== NotificationType.RATING) return notification;
+    const metadata =
+      notification.metadata &&
+      typeof notification.metadata === 'object' &&
+      !Array.isArray(notification.metadata)
+        ? notification.metadata
+        : {};
+    return {
+      ...notification,
+      body: 'Seller feedback was updated. Approved feedback is available on the seller profile.',
+      metadata: {
+        deepLink: '/my-listings',
+        ratingId:
+          typeof metadata.ratingId === 'string' ? metadata.ratingId : null,
+      },
+    };
   }
 
   private getTransactionStatusBody(input: NotifyTransactionStatusChangedInput) {

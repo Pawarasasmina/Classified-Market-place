@@ -69,10 +69,6 @@ const boostInclude = {
   },
 } satisfies Prisma.BoostInclude;
 
-function isAdminRole(role: string) {
-  return role.toUpperCase() === 'ADMIN';
-}
-
 function addDays(date: Date, days: number) {
   const next = new Date(date);
   next.setUTCDate(next.getUTCDate() + days);
@@ -257,116 +253,49 @@ export class PaymentsService {
       });
   }
 
-  async completeBoostPaymentForActor(
-    user: ActingUser,
-    boostId: string,
-    input: CompleteBoostPaymentInput,
-  ) {
-    const boost = await this.prisma.boost.findUnique({
-      where: { id: boostId },
-      include: {
-        transaction: true,
-        listing: {
-          select: {
-            id: true,
-            title: true,
-            status: true,
-            sellerId: true,
-          },
-        },
-      },
-    });
-
-    if (!boost || boost.listing.status === ListingStatus.DELETED) {
-      throw new NotFoundException('Boost not found');
-    }
-
-    if (!isAdminRole(user.role) && boost.purchaserId !== user.id) {
-      throw new ForbiddenException(
-        'You can only complete your own boost payment',
-      );
-    }
-
-    if (!boost.transactionId || !boost.transaction) {
-      throw new BadRequestException(
-        'Boost does not have a pending transaction',
-      );
-    }
-
-    return this.activateBoostPayment(boost, boost.transaction, input);
+  completeBoostPaymentForActor(
+    _user: ActingUser,
+    _boostId: string,
+    _input: CompleteBoostPaymentInput,
+  ): Promise<Prisma.BoostGetPayload<{ include: typeof boostInclude }>> {
+    void _user;
+    void _boostId;
+    void _input;
+    return Promise.reject(
+      new ForbiddenException(
+        'Client payment-success shortcuts are disabled. Use a verified payment method.',
+      ),
+    );
   }
 
-  async completeListingFeePaymentForActor(
-    user: ActingUser,
-    transactionId: string,
-    input: { providerRef?: string },
-  ) {
-    const transaction = await this.prisma.transaction.findFirst({
-      where: {
-        id: transactionId,
-        type: TransactionType.LISTING_FEE,
-      },
-      include: {
-        listing: {
-          select: {
-            id: true,
-            title: true,
-            status: true,
-            sellerId: true,
-          },
-        },
-      },
-    });
-
-    if (!transaction || !transaction.listing) {
-      throw new NotFoundException('Listing fee transaction not found');
-    }
-
-    if (
-      transaction.listing.status === ListingStatus.DELETED ||
-      transaction.listing.status === ListingStatus.REMOVED
-    ) {
-      throw new BadRequestException(
-        'This listing can no longer accept listing-fee payment',
-      );
-    }
-
-    if (!isAdminRole(user.role) && transaction.userId !== user.id) {
-      throw new ForbiddenException(
-        'You can only complete your own listing payment',
-      );
-    }
-
-    return this.completeListingFeeTransaction(transaction, {
-      providerRef: input.providerRef,
-    });
+  completeListingFeePaymentForActor(
+    _user: ActingUser,
+    _transactionId: string,
+    _input: { providerRef?: string },
+  ): Promise<Transaction> {
+    void _user;
+    void _transactionId;
+    void _input;
+    return Promise.reject(
+      new ForbiddenException(
+        'Client payment-success shortcuts are disabled. Use a verified payment method.',
+      ),
+    );
   }
 
-  async completeWalletTopUpPaymentForActor(
-    user: ActingUser,
-    transactionId: string,
-    input: { providerRef?: string },
-  ) {
-    const transaction = await this.prisma.transaction.findFirst({
-      where: {
-        id: transactionId,
-        type: TransactionType.WALLET_TOP_UP,
-      },
-    });
-
-    if (!transaction) {
-      throw new NotFoundException('Wallet top-up transaction not found');
-    }
-
-    if (!isAdminRole(user.role) && transaction.userId !== user.id) {
-      throw new ForbiddenException(
-        'You can only complete your own wallet top-up',
-      );
-    }
-
-    return this.completeWalletTopUpTransaction(transaction, {
-      providerRef: input.providerRef,
-    });
+  completeWalletTopUpPaymentForActor(
+    _user: ActingUser,
+    _transactionId: string,
+    _input: { providerRef?: string },
+  ): Promise<Transaction> {
+    void _user;
+    void _transactionId;
+    void _input;
+    return Promise.reject(
+      new ForbiddenException(
+        'Client payment-success shortcuts are disabled. Use a verified payment method.',
+      ),
+    );
   }
 
   async handleWebhook(

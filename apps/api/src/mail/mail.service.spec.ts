@@ -13,7 +13,7 @@ describe('MailService', () => {
     }) as unknown as ConfigService;
 
   beforeEach(() => {
-    jest.clearAllMocks();
+    jest.resetAllMocks();
   });
 
   it('skips delivery when mail is disabled', async () => {
@@ -48,8 +48,92 @@ describe('MailService', () => {
         subject: 'Operations report',
         text: 'Report body',
       }),
-    ).rejects.toThrow('MAIL_HOST is required when MAIL_ENABLED is true');
+    ).rejects.toThrow('MAIL_HOST is required when mail delivery is enabled');
+    expect(nodemailer.createTransport).not.toHaveBeenCalled();
   });
+
+  it('does not report auth-email success when SMTP accepts no recipients', async () => {
+    const service = new MailService(createConfig({ MAIL_ENABLED: 'true' }));
+    jest.spyOn(service, 'sendMail').mockResolvedValue({ enabled: true, accepted: [], rejected: [] });
+    await expect(service.sendAuthEmail({ to: 'user@example.com', subject: 'Verify', heading: 'Verify', body: 'Confirm email', actionLabel: 'Verify', actionUrl: 'https://example.com/verify', fallbackText: 'Ignore if unexpected' })).resolves.toBe(false);
+  });
+
+  it('keeps delivery disabled even when SMTP credentials are configured', async () => {
+    const service = new MailService(
+      createConfig({
+        MAIL_ENABLED: 'false',
+        SMTP_HOST: 'smtp.example.com',
+        SMTP_USER: 'smtp-user',
+        SMTP_PASS: 'smtp-password',
+      }),
+    );
+
+    await expect(service.verifyConnection()).resolves.toEqual({
+      enabled: false,
+      verified: false,
+    });
+    await expect(
+      service.sendMail({
+        to: 'admin@example.com',
+        subject: 'Report',
+        text: 'Body',
+      }),
+    ).resolves.toMatchObject({ enabled: false, messageId: 'mail-disabled' });
+    expect(nodemailer.createTransport).not.toHaveBeenCalled();
+  });
+
+  it('auto-enables delivery from complete SMTP alias configuration', async () => {
+    const sendMail = jest.fn().mockResolvedValue({
+      messageId: 'alias-message',
+      accepted: ['admin@example.com'],
+      rejected: [],
+    });
+    jest
+      .mocked(nodemailer.createTransport)
+      .mockReturnValue({ sendMail } as never);
+    const service = new MailService(
+      createConfig({
+        SMTP_HOST: 'smtp.example.com',
+        SMTP_PORT: '465',
+        SMTP_USER: 'smtp-user',
+        SMTP_PASS: 'smtp-password',
+      }),
+    );
+
+    await expect(
+      service.sendMail({
+        to: 'admin@example.com',
+        subject: 'Report',
+        text: 'Body',
+      }),
+    ).resolves.toMatchObject({ enabled: true, messageId: 'alias-message' });
+    expect(nodemailer.createTransport).toHaveBeenCalledWith({
+      host: 'smtp.example.com',
+      port: 465,
+      secure: true,
+      auth: { user: 'smtp-user', pass: 'smtp-password' },
+    });
+  });
+
+  it.each([
+    {},
+    { SMTP_HOST: 'smtp.example.com', SMTP_USER: 'smtp-user' },
+    { SMTP_HOST: 'your_host', SMTP_USER: 'your_user', SMTP_PASS: 'xxxxxxxx' },
+  ])(
+    'does not auto-enable delivery with missing or placeholder configuration: %j',
+    async (values) => {
+      const service = new MailService(createConfig(values));
+
+      await expect(
+        service.sendMail({
+          to: 'admin@example.com',
+          subject: 'Report',
+          text: 'Body',
+        }),
+      ).resolves.toMatchObject({ enabled: false });
+      expect(nodemailer.createTransport).not.toHaveBeenCalled();
+    },
+  );
 
   it('sends email through nodemailer when enabled', async () => {
     const sendMail = jest.fn().mockResolvedValue({

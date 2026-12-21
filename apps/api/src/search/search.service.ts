@@ -23,6 +23,7 @@ import {
 } from './elasticsearch.service';
 import { buildListingsSearchQuery } from './queries/listings-query.builder';
 import { buildUsersSearchQuery } from './queries/users-query.builder';
+import { PrismaService } from '../prisma/prisma.service';
 
 export type SearchModuleStatus = {
   module: 'search';
@@ -137,7 +138,21 @@ export type AutocompleteResponse = {
 export class SearchService {
   private readonly logger = new Logger(SearchService.name);
 
-  constructor(private readonly elasticsearchService: ElasticsearchService) {}
+  constructor(
+    private readonly elasticsearchService: ElasticsearchService,
+    private readonly prisma: PrismaService,
+  ) {}
+
+  private async deletedUserIds(ids: Array<string | undefined>) {
+    const users = await this.prisma.user.findMany({
+      where: {
+        id: { in: ids.filter((id): id is string => Boolean(id)) },
+        deactivatedAt: { not: null },
+      },
+      select: { id: true },
+    });
+    return new Set(users.map((user) => user.id));
+  }
 
   getStatus(): SearchModuleStatus {
     return {
@@ -235,9 +250,14 @@ export class SearchService {
       const response =
         await this.elasticsearchService.search<ListingSearchDocument>(query);
       const total = this.getTotalHits(response.hits.total);
-      const data = response.hits.hits.map((hit) =>
-        this.normalizeListingHit(hit._source, hit._id, hit._score),
+      const deleted = await this.deletedUserIds(
+        response.hits.hits.map((hit) => hit._source?.sellerId),
       );
+      const data = response.hits.hits
+        .filter((hit) => !deleted.has(hit._source?.sellerId ?? ''))
+        .map((hit) =>
+          this.normalizeListingHit(hit._source, hit._id, hit._score),
+        );
 
       return {
         data,
@@ -268,8 +288,15 @@ export class SearchService {
       const response =
         await this.elasticsearchService.search<UserSearchDocument>(query);
       const total = this.getTotalHits(response.hits.total);
-      const data = response.hits.hits.map((hit) =>
-        this.normalizeUserHit(hit._source, hit._id, hit._score),
+      const deleted = await this.deletedUserIds(
+        response.hits.hits.map((hit) => hit._source?.id ?? hit._id),
+      );
+      const data = await this.attachPublicRatingSummaries(
+        response.hits.hits
+          .filter((hit) => !deleted.has(hit._source?.id ?? hit._id ?? ''))
+          .map((hit) =>
+            this.normalizeUserHit(hit._source, hit._id, hit._score),
+          ),
       );
 
       return {
@@ -290,6 +317,39 @@ export class SearchService {
         'User search is currently unavailable',
       );
     }
+  }
+
+  private async attachPublicRatingSummaries<T extends { id?: string }>(
+    users: T[],
+  ) {
+    if (!users.length) return users;
+    const rows = this.prisma.sellerRating?.groupBy
+      ? await this.prisma.sellerRating.groupBy({
+          by: ['sellerId'],
+          where: {
+            sellerId: {
+              in: users.flatMap((user) => (user.id ? [user.id] : [])),
+            },
+            reviewStatus: 'APPROVED',
+          },
+          _avg: { stars: true },
+          _count: { review: true },
+        })
+      : [];
+    const summaries = new Map(rows.map((row) => [row.sellerId, row]));
+    return users.map((user) => {
+      const row = user.id ? summaries.get(user.id) : undefined;
+      return {
+        ...user,
+        averageRating:
+          row?._avg.stars == null
+            ? undefined
+            : Number(row._avg.stars.toFixed(1)),
+        totalReviews: row?._count.review ?? 0,
+        reputationScore:
+          row?._avg.stars == null ? 0 : Math.round(row._avg.stars * 20),
+      };
+    });
   }
 
   private getSafeErrorMessage(error: unknown) {
@@ -318,9 +378,14 @@ export class SearchService {
         this.buildListingsAutocompleteQuery(dto, query, limit),
       );
 
-    return response.hits.hits.map((hit) =>
-      this.normalizeListingSuggestion(hit._source, hit._id, hit._score),
+    const deleted = await this.deletedUserIds(
+      response.hits.hits.map((hit) => hit._source?.sellerId),
     );
+    return response.hits.hits
+      .filter((hit) => !deleted.has(hit._source?.sellerId ?? ''))
+      .map((hit) =>
+        this.normalizeListingSuggestion(hit._source, hit._id, hit._score),
+      );
   }
 
   private async autocompleteUsers(
@@ -332,9 +397,14 @@ export class SearchService {
       this.buildUsersAutocompleteQuery(dto, query, limit),
     );
 
-    return response.hits.hits.map((hit) =>
-      this.normalizeUserSuggestion(hit._source, hit._id, hit._score),
+    const deleted = await this.deletedUserIds(
+      response.hits.hits.map((hit) => hit._source?.id ?? hit._id),
     );
+    return response.hits.hits
+      .filter((hit) => !deleted.has(hit._source?.id ?? hit._id ?? ''))
+      .map((hit) =>
+        this.normalizeUserSuggestion(hit._source, hit._id, hit._score),
+      );
   }
 
   private buildListingsAutocompleteQuery(

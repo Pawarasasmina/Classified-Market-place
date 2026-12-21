@@ -1,17 +1,15 @@
-import {
-  Injectable,
-  Logger,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { PrismaService } from '../../prisma/prisma.service';
+import { getAccessSessionUser } from '../access-session';
 
 type JwtPayload = {
   sub: string;
   email: string;
   role: string;
+  sid?: string;
 };
 
 @Injectable()
@@ -29,23 +27,20 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     });
   }
 
-  private async findUserById(userId: string) {
-    return this.prisma.withConnectionRetry(
-      async () =>
-        this.prisma.user.findUnique({
-        where: { id: userId },
-        }),
-      `Database is temporarily unavailable during JWT validation for user ${userId}. Please try again shortly.`,
-    ).catch((error) => {
-      this.logger.warn(
-        `Retrying JWT validation lookup after a database connection error for user ${userId}.`,
-      );
-      throw error;
-    });
+  private async findUserById(payload: JwtPayload) {
+    return this.prisma
+      .withConnectionRetry(
+        () => getAccessSessionUser(this.prisma, payload),
+        'Database is temporarily unavailable during JWT validation. Please try again shortly.',
+      )
+      .catch((error) => {
+        this.logger.warn('JWT validation lookup failed.');
+        throw error;
+      });
   }
 
   async validate(payload: JwtPayload) {
-    const user = await this.findUserById(payload.sub);
+    const user = await this.findUserById(payload);
 
     if (!user) {
       throw new UnauthorizedException('User no longer exists');

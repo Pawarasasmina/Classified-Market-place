@@ -1,11 +1,14 @@
 import Link from "next/link";
+import { arePaidSellerActionsEnabled } from "@/lib/seller-pilot";
+import { SellerDashboardEvents } from "@/components/marketplace/seller-dashboard-events";
+import { SellerReadonlySnapshot } from "@/components/marketplace/seller-readonly-snapshot";
 import {
   boostListingAction,
   deleteListingAction,
   updateListingStatusAction,
   walletTopUpAction,
 } from "@/app/(main)/actions";
-import { SellerOnboardingPanel } from "@/components/marketplace/seller-onboarding-panel";
+import { SellerOnboardingPanel, SellerRequestedDocuments } from "@/components/marketplace/seller-onboarding-panel";
 import { SellerRatingSummary } from "@/components/marketplace/seller-rating-summary";
 import { requireSessionContext } from "@/lib/auth-dal";
 import {
@@ -20,6 +23,7 @@ import {
 } from "@/lib/marketplace-api";
 import type {
   ApiSellerRating,
+  ApiSellerBadgeAssignment,
   ApiSellerProfileEnvelope,
   ApiSellerPriorityTier,
   MarketplaceListing,
@@ -29,6 +33,13 @@ import type {
 import { humanizeBoostPlacement } from "@/lib/marketplace";
 
 const walletActivityPreviewLimit = 3;
+// Purchases require an explicit opt-in after the free pilot.
+const paidActionsEnabled = arePaidSellerActionsEnabled();
+
+function getCurrentBadges(badges: ApiSellerBadgeAssignment[]) {
+  const now = Date.now();
+  return badges.filter((assignment) => assignment.badgeType.isActive && !assignment.badgeType.isHidden && (!assignment.expiresAt || new Date(assignment.expiresAt).getTime() > now));
+}
 
 function formatPackagePrice(price: string | number, currency: string) {
   const amount = Number(price);
@@ -251,6 +262,12 @@ function getListingPaymentInfo(
   listing: MarketplaceListing,
   listingFeeTransactions: Map<string, MarketplaceTransaction>,
 ) {
+  if (listing.status === "Rejected" || listing.status === "Draft") {
+    return { amountLabel: "No payment due", createdLabel: null, detail: listing.status === "Rejected" ? "Rejected ads do not require payment. Update and resubmit for review." : "Finish and submit your draft before any fee decision.", label: "No fee due", tone: "text-[var(--muted)]", transaction: undefined };
+  }
+  if (listing.status === 'Pending' && !listing.approvedAt) {
+    return { amountLabel: 'No payment due before approval', createdLabel: null, detail: 'Awaiting admin review', label: 'Under review', tone: 'text-[var(--muted)]', transaction: undefined };
+  }
   const transaction = listingFeeTransactions.get(listing.id);
   const status = transaction
     ? transaction.status
@@ -290,7 +307,11 @@ function getListingPaymentSummary(
     (summary, listing) => {
       const info = getListingPaymentInfo(listing, listingFeeTransactions);
 
-      if (info.status === "SUCCEEDED" || info.status === "MANUAL_PAID") {
+      if (info.label === "Under review") {
+        summary.underReview += 1;
+      } else if (info.label === "No fee due") {
+        summary.noFeeDue += 1;
+      } else if (info.status === "SUCCEEDED" || info.status === "MANUAL_PAID") {
         summary.paid += 1;
       } else if (info.status === "PENDING") {
         summary.pending += 1;
@@ -308,6 +329,8 @@ function getListingPaymentSummary(
     },
     {
       included: 0,
+      underReview: 0,
+      noFeeDue: 0,
       needsAttention: 0,
       paid: 0,
       pending: 0,
@@ -492,7 +515,7 @@ function buildSellerBadges({
 
   if (user.emailVerified && user.phoneVerified) {
     badges.push({
-      label: "Identity verified",
+      label: "Contact details verified",
       detail: "Email and phone",
       tone: "success",
     });
@@ -623,7 +646,7 @@ function buildProfileStatusItems({
           ? humanizeSellerTier(user.sellerPriorityTier)
           : boostedCount
             ? `${boostedCount} boosted`
-            : "Boost listings or earn a seller tier",
+            : paidActionsEnabled ? "Boost listings or earn a seller tier" : "Paid promotions unavailable during the free pilot",
     },
   ];
 }
@@ -717,7 +740,7 @@ function SellerProfileStatus({
         <div>
           <div className="flex items-center justify-between gap-3">
             <p className="text-sm font-black uppercase tracking-wide text-[var(--muted)]">
-              Seller badges
+              Profile activity and trust signals
             </p>
             <span className="text-xs font-bold text-[var(--muted)]">
               {sellerBadges.length} active
@@ -815,7 +838,7 @@ function SellerWalletBalance({
             Create listing
           </Link>
         </div>
-        <form
+        {paidActionsEnabled ? <form
           action={walletTopUpAction}
           className="mt-5 grid gap-2 sm:max-w-sm"
         >
@@ -841,7 +864,7 @@ function SellerWalletBalance({
           <button className="action-primary px-3 py-2 text-sm font-black">
             Top up wallet
           </button>
-        </form>
+        </form> : <p className="mt-4 text-sm text-[var(--muted)]">Free pilot: wallet top-ups and purchases are unavailable.</p>}
       </div>
 
       <div>
@@ -933,6 +956,8 @@ function SellerListingPaymentStatus({
         {[
           ["Paid", summary.paid],
           ["Included", summary.included],
+          ["Under review", summary.underReview],
+          ["No fee due", summary.noFeeDue],
           ["Pending", summary.pending],
           ["Needs attention", summary.needsAttention],
           ["Listing fee spend", `AED ${paidSpend.toLocaleString()}`],
@@ -1471,6 +1496,8 @@ function SellerOnboardingInsights({
 type MyListingsPageProps = {
   searchParams: Promise<{
     listing?: string;
+    category?: string;
+    message?: string;
   }>;
 };
 
@@ -1488,12 +1515,11 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
             <div className="seller-dashboard-hero__title-row">
               <h1 className="seller-dashboard-hero__title">My listings</h1>
               <span className="seller-dashboard-hero__count">
-                Seller access pending
+                {sellerProfileEnvelope.sellerProfile ? `Seller ${formatEnumLabel(sellerProfileEnvelope.sellerProfile.status)}` : "Seller setup required"}
               </span>
             </div>
             <p className="seller-dashboard-hero__text">
-              Complete your seller profile to unlock ad management, boost tools,
-              and buyer conversations.
+              {sellerProfileEnvelope.sellerProfile?.status === "SUSPENDED" ? "Seller access is suspended. Review the admin notes below and contact support to resolve it. Existing records remain available for review." : "Complete your seller profile and resolve any review notes to unlock posting after admin approval."}
             </p>
           </div>
           <div className="seller-dashboard-hero__actions">
@@ -1526,6 +1552,8 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
           envelope={sellerProfileEnvelope}
           user={user}
         />
+        <SellerDashboardEvents accessToken={accessToken} />
+        {sellerProfileEnvelope.sellerProfile ? <SellerReadonlySnapshot accessToken={accessToken} sellerId={user.id} /> : null}
       </div>
     );
   }
@@ -1534,13 +1562,13 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
     listings,
     boostPackages,
     wallet,
-    listingQuota,
+    defaultListingQuota,
     ratingSummary,
     listingFeeTransactions,
     receivedReviews,
   ] = await Promise.all([
     fetchMyListings(accessToken),
-    fetchBoostPackages(),
+    paidActionsEnabled ? fetchBoostPackages() : Promise.resolve([]),
     fetchMyWallet(accessToken),
     fetchMyListingQuota(accessToken),
     fetchSellerRatingSummary(user.id),
@@ -1548,8 +1576,11 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
       take: 100,
       type: "LISTING_FEE",
     }),
-    fetchReceivedSellerRatings(accessToken).catch(() => []),
+    fetchReceivedSellerRatings(accessToken).catch(() => null),
   ]);
+  const quotaCategories = [...new Map(listings.map((listing) => [listing.categorySlug, listing.subcategory])).entries()];
+  const selectedQuotaCategory = quotaCategories.some(([slug]) => slug === searchParams.category) ? searchParams.category : undefined;
+  const listingQuota = selectedQuotaCategory ? await fetchMyListingQuota(accessToken, selectedQuotaCategory) : defaultListingQuota;
   const activeCount = listings.filter(
     (listing) => listing.status === "Active",
   ).length;
@@ -1594,6 +1625,7 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
 
   return (
     <div className="page seller-dashboard-page grid gap-4">
+      {searchParams.message ? <p role="alert" className="panel text-sm">{searchParams.message}</p> : null}
       {searchParams.listing === "submitted" ? (
         <section className="panel border-[var(--panel-line)] bg-[var(--surface-strong)] px-5 py-4">
           <p className="section-eyebrow">Listing submitted</p>
@@ -1700,9 +1732,40 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
         boostedCount={boostedCount}
         listingsCount={listings.length}
         ratingSummary={ratingSummary}
-        receivedReviewCount={receivedReviews.filter((review) => review.review).length}
+        receivedReviewCount={(receivedReviews ?? []).filter((review) => review.review).length}
         user={user}
       />
+
+      <section className="panel grid gap-3" aria-label="Seller access and quota">
+        <h2 className="text-xl font-bold">Approval, badges and quota</h2>
+        <p>Seller application: Approved</p>
+        <p className="text-sm">Seller plan: {sellerProfileEnvelope.sellerProfile?.privilegeTier?.name ?? listingQuota.tierName ?? "Standard"}. Verification status: {formatEnumLabel(sellerProfileEnvelope.sellerProfile?.verifiedSellerStatus)}.</p>
+        <div className="flex flex-wrap gap-2">
+          {getCurrentBadges(sellerProfileEnvelope.sellerProfile?.badges ?? []).map((assignment) => (
+            <span key={assignment.id} className="rounded-md border border-[var(--line)] px-3 py-1">{assignment.badgeType.label}</span>
+          ))}
+        </div>
+        {!getCurrentBadges(sellerProfileEnvelope.sellerProfile?.badges ?? []).length ? <p className="text-sm text-[var(--muted)]">No active admin-assigned seller badges.</p> : null}
+        <form className="flex flex-wrap items-end gap-2" action="/my-listings">
+          <label className="grid gap-1 text-sm">Quota category
+            <select name="category" defaultValue={selectedQuotaCategory ?? ""} className="surface-input p-2">
+              <option value="">Seller default quota pool</option>
+              {quotaCategories.map(([slug, name]) => <option key={slug} value={slug}>{name}</option>)}
+            </select>
+          </label>
+          <button className="action-secondary px-3 py-2 text-sm">Show quota</button>
+        </form>
+        <p className="text-sm text-[var(--muted)]">{selectedQuotaCategory ? "Effective rules for the selected category, including inherited limits." : "Default quota pool. Category overrides may differ; select an ad category or check its quota when posting."}</p>
+        <p className="text-sm">Free listings: {listingQuota.freeListingRemaining} remaining of {listingQuota.freeListingAllowance}; {listingQuota.freeListingUsed} used.</p>
+        <p className="text-sm">Active ads: {listingQuota.activeListingCount ?? activeCount} / {listingQuota.activeListingLimit ?? "No cap"}. Pending ads: {listingQuota.pendingListingCount ?? pendingCount} / {listingQuota.pendingListingLimit ?? "No cap"}.</p>
+        {listingQuota.resetsAt ? <p className="text-sm text-[var(--muted)]">Quota resets: {new Date(listingQuota.resetsAt).toLocaleString("en-GB", { timeZone: listingQuota.resetTimezone ?? "UTC" })} ({listingQuota.resetTimezone ?? "UTC"}).</p> : null}
+        {listingQuota.activeListingLimit != null && (listingQuota.activeListingCount ?? activeCount) >= listingQuota.activeListingLimit ? <p className="text-sm font-semibold">Active ad limit reached. Next action: pause, mark sold, or remove an active ad before submitting another ad in this quota pool.</p> : null}
+        {listingQuota.pendingListingLimit != null && (listingQuota.pendingListingCount ?? pendingCount) >= listingQuota.pendingListingLimit ? <p className="text-sm font-semibold">Pending ad limit reached. Next action: wait for moderation or remove an unneeded pending ad in this quota pool.</p> : null}
+        {!paidActionsEnabled ? <p className="text-sm text-[var(--muted)]">Free pilot: paid listing checkout, top-ups and boost purchases are hidden. Existing payment requests remain visible; contact support about an approved ad waiting for payment.</p> : null}
+      </section>
+      <SellerDashboardEvents accessToken={accessToken} />
+
+      <SellerRequestedDocuments profile={sellerProfileEnvelope.sellerProfile} returnTo="/my-listings" />
 
       <section id="seller-listings" className="grid gap-3">
         <div className="panel seller-listings-overview">
@@ -1734,6 +1797,7 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
             return (
               <section
                 key={listing.id}
+                id={`listing-${listing.id}`}
                 className="panel seller-listing-row grid gap-4 md:grid-cols-[11rem_1fr_minmax(13rem,16rem)] md:items-start"
               >
                 <div className="seller-listing-row__media overflow-hidden rounded-md bg-[var(--surface-strong)]">
@@ -1751,7 +1815,7 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
                       {listing.title}
                     </h2>
                     <span className="rounded-md border border-[var(--line)] bg-[var(--surface-strong)] px-2 py-1 text-[11px] font-semibold">
-                      {listing.status}
+                      {listing.status === "Pending" && listing.approvedAt ? "Approved — awaiting payment" : listing.status}
                     </span>
                     <span
                       className={`rounded-md border px-2 py-1 text-[11px] font-semibold ${paymentInfo.tone}`}
@@ -1775,12 +1839,13 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
                       Submitted
                       {listing.submittedAt
                         ? ` on ${formatReviewDate(listing.submittedAt)}`
-                        : ""}. Waiting for admin review.
+                        : ""}. {listing.approvedAt ? (paidActionsEnabled ? "Approved. Complete the listing payment to activate your ad." : "Approved but blocked by an unpaid request. Payments are unavailable during the free pilot; contact support. Your ad is not public.") : "Waiting for admin review. No payment is due. Check seller updates for the decision."}
                     </div>
                   ) : null}
                   {listing.status === "Rejected" ? (
                     <div className="mt-2 rounded-md border border-[rgba(217,93,57,0.24)] bg-[var(--brand-soft)] px-3 py-2 text-sm text-[var(--brand-strong)]">
                       <p className="font-semibold">Rejected by moderation</p>
+                      <p className="mt-1">Next action: edit your ad to address the reason below and resubmit for review.</p>
                       <p className="mt-1">
                         {listing.rejectionReason ??
                           "This listing needs updates before it can be approved."}
@@ -1834,6 +1899,10 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
                   <p className="mt-2 line-clamp-2 text-sm text-[var(--muted)]">
                     {listing.description}
                   </p>
+                  {listing.status === "Draft" ? <p className="mt-2 text-sm">Not public: this is a draft. Next action: finish editing and submit for approval.</p> : null}
+                  {listing.status === "Paused" ? <p className="mt-2 text-sm">Not public: this ad is paused. Next action: open Edit ad, review the details and submit it for moderation again. Quota and payment checks still apply.</p> : null}
+                  {listing.status === "Expired" ? <p className="mt-2 text-sm">Not public: this ad has expired. Next action: open Edit ad, review the details and submit it for moderation again. Current quota and approval rules apply.</p> : null}
+                  {["Removed", "Deleted", "Sold"].includes(listing.status) ? <p className="mt-2 text-sm">Not public: this ad is {listing.status.toLowerCase()}. Create a new ad for another available item; contact support if this status is incorrect.</p> : null}
                 </div>
                 <div className="grid gap-2 seller-listing-row__actions">
                   <Link
@@ -1852,15 +1921,15 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
                   >
                     Edit ad
                   </Link>
-                  {paymentInfo.transaction?.status === "PENDING" ? (
+                  {paidActionsEnabled && listing.status === "Pending" && listing.approvedAt && listing.listingPaymentMode === "PAID" ? (
                     <Link
-                      href={`/listings/${listing.id}/checkout?transactionId=${paymentInfo.transaction.id}`}
+                      href={`/listings/${listing.id}/checkout`}
                       className="action-primary px-3 py-2 text-center text-sm font-semibold"
                     >
                       Continue checkout
                     </Link>
                   ) : null}
-                  {listing.status === "Active" && !listing.isBoosted ? (
+                  {paidActionsEnabled && listing.status === "Active" && !listing.isBoosted ? (
                     (() => {
                       const availablePackages = getAvailablePackages(
                         boostPackages,
@@ -2006,16 +2075,18 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
         />
       </div>
 
-      <SellerRatingsAndReviews
+      <div id="seller-feedback">
+      {receivedReviews ? <SellerRatingsAndReviews
         ratingSummary={ratingSummary}
         reviews={receivedReviews}
-      />
+      /> : <section className="panel"><h2 className="text-xl font-bold">Customer feedback</h2><p className="mt-2 text-sm">Feedback is temporarily unavailable. Refresh to try again; your existing reviews have not been removed.</p></section>}
+      </div>
 
-      <SellerBoostOptions
+      {paidActionsEnabled ? <SellerBoostOptions
         boostPackages={boostPackages}
         listings={listings}
         wallet={wallet}
-      />
+      /> : null}
     </div>
   );
 }

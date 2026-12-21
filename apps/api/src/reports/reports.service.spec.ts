@@ -13,7 +13,10 @@ describe('ReportsService', () => {
   let prisma: {
     $transaction: jest.Mock;
     listing: {
+      count: jest.Mock;
+      findMany: jest.Mock;
       findUnique: jest.Mock;
+      groupBy: jest.Mock;
       update: jest.Mock;
     };
     listingReport: {
@@ -805,6 +808,8 @@ describe('ReportsService', () => {
 
     expect(prisma.transaction.aggregate).toHaveBeenCalledWith({
       where: {
+        currency: 'AED',
+        type: { in: ['LISTING_FEE', 'BOOST_PURCHASE', 'SELLER_LEVEL_UPGRADE'] },
         status: 'SUCCEEDED',
         createdAt: expect.objectContaining({
           gte: expect.any(Date),
@@ -1034,6 +1039,7 @@ describe('ReportsService', () => {
     });
 
     expect(prisma.walletAccount.aggregate).toHaveBeenCalledWith({
+      where: { currency: 'AED' },
       _sum: { balance: true },
       _avg: { balance: true },
     });
@@ -1061,10 +1067,22 @@ describe('ReportsService', () => {
     );
   });
 
+  it('totals every wallet movement before limiting the ledger preview', async () => {
+    const [sample] = await prisma.walletAccount.findMany();
+    prisma.walletAccount.findMany.mockResolvedValueOnce([{ ...sample, ledger: Array.from({ length: 24 }, (_, index) => ({ ...sample.ledger[0], id: `movement-${index}`, amount: index % 2 === 0 ? '10.10' : '-2.25' })) }]);
+    const report = await service.getWalletPaymentsReport({ days: 30 });
+    expect(report.wallets[0]).toMatchObject({ creditTotal: 121.2, debitTotal: 27, netMovement: 94.2, ledgerEntryCount: 24 });
+    expect(report.wallets[0].ledger).toHaveLength(10);
+    const queries = (prisma.walletAccount.findMany.mock.calls as unknown[][]).filter((call) => call.length);
+    const query = queries[0][0] as { select: { ledger: { take?: number } } };
+    expect(query.select.ledger.take).toBeUndefined();
+  });
+
   it('returns a boost revenue report with payment and package signals', async () => {
     await expect(
       service.getBoostRevenueReport({
-        days: 30,
+        from: '2026-05-01T00:00:00.000Z',
+        to: '2026-06-01T00:00:00.000Z',
         take: 25,
       }),
     ).resolves.toMatchObject({
@@ -1080,6 +1098,8 @@ describe('ReportsService', () => {
       },
       commerce: {
         revenue: 150,
+        attributedRevenue: 50,
+        unattributedRevenue: 100,
         pendingRevenue: 25,
         walletRevenue: 50,
         gatewayRevenue: 100,
@@ -1174,13 +1194,25 @@ describe('ReportsService', () => {
     expect(prisma.boost.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
-          createdAt: expect.objectContaining({
-            gte: expect.any(Date),
-            lte: expect.any(Date),
-          }),
+          OR: expect.arrayContaining([
+            { createdAt: expect.objectContaining({ gte: expect.any(Date), lte: expect.any(Date) }) },
+          ]),
         }),
       }),
     );
+  });
+
+  it('keeps boost totals independent of preview size and counts each paid transaction once', async () => {
+    const samples = await prisma.boost.findMany();
+    prisma.boost.findMany.mockResolvedValueOnce([
+      ...samples,
+      { ...samples[0], id: 'duplicate-link' },
+      { ...samples[0], id: 'different-currency', transaction: { ...samples[0].transaction, id: 'usd-boost', currency: 'USD', amount: 100 } },
+    ]);
+    const report = await service.getBoostRevenueReport({ from: '2026-05-01T00:00:00Z', to: '2026-06-01T00:00:00Z', take: 1 });
+    expect(report.rows).toHaveLength(1);
+    expect(report.packages.reduce((sum, row) => sum + row.revenue, 0)).toBe(50);
+    expect(prisma.boost.findMany).not.toHaveBeenCalledWith(expect.objectContaining({ take: 1 }));
   });
 
   it('returns a category-wise income report with payment and engagement signals', async () => {
@@ -1749,6 +1781,17 @@ describe('ReportsService', () => {
         accepted: ['admin@example.com'],
       },
     });
+  });
+
+  it.each([
+    { accepted: [], rejected: [] },
+    { accepted: [], rejected: ['admin@example.com'] },
+    { accepted: ['other@example.com'], rejected: [] },
+  ])('does not report success when the requested report recipient was not accepted', async (delivery) => {
+    jest.spyOn(Logger.prototype, 'error').mockImplementation();
+    jest.spyOn(service, 'getActiveListingsReport').mockResolvedValue({ overview: { activeListings: 0 } } as never);
+    mailService.sendMail.mockResolvedValueOnce({ enabled: true, ...delivery });
+    await expect(service.sendAdminReportEmail('admin-1', AdminReportEmailType.ACTIVE_LISTINGS, { recipients: ['admin@example.com'] })).rejects.toThrow('did not accept the report for every recipient');
   });
 
   it('logs failed admin report email attempts', async () => {

@@ -337,7 +337,7 @@ export function EmailVerificationPanel({ verified }: { verified: boolean }) {
         <p className="mt-2 text-sm text-[var(--muted)]">
           {verified
             ? "Your email address is verified."
-            : "We will send a verification link to your email. Dev mode also shows the link directly."}
+            : "Request a verification link by email. If this application uses a test mail service, check its test inbox instead of your personal inbox."}
         </p>
       </div>
 
@@ -378,7 +378,7 @@ export function PublicEmailVerificationPanel({
         <h2 className="mt-2 text-2xl font-black">Need a new verification link?</h2>
         <p className="mt-2 text-sm text-[var(--muted)]">
           We can resend a fresh verification email
-          {email ? ` to ${email}` : ""}. Dev mode also shows the link directly.
+          {email ? ` to ${email}` : ""}. If this application uses a test mail service, check its test inbox instead of your personal inbox.
         </p>
       </div>
 
@@ -404,17 +404,17 @@ export function DeactivateAccountForm() {
     <form action={deactivateAccountAction} className="panel grid gap-4">
       <div>
         <p className="section-eyebrow">Account status</p>
-        <h2 className="mt-2 text-2xl font-black">Deactivate account</h2>
+        <h2 className="mt-2 text-2xl font-black">Delete account</h2>
         <p className="mt-2 text-sm text-[var(--muted)]">
-          This signs you out, disables future logins, and keeps existing marketplace
-          records for audit and conversation history.
+          This permanently removes your account identity and signs you out on all devices.
+          Existing marketplace records remain linked to “Account Deleted” for audit and conversation history.
         </p>
       </div>
       <button
         type="submit"
         className="profile-settings-danger-button"
       >
-        Deactivate my account
+        Delete my account
       </button>
     </form>
   );

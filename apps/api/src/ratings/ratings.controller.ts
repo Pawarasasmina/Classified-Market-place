@@ -83,6 +83,15 @@ export class RatingsController {
     return this.ratingsService.getMyListingRating(user.id, listingId);
   }
 
+  @Get('listings/:listingId/eligibility')
+  @UseGuards(JwtAuthGuard)
+  getEligibility(
+    @CurrentUser() user: { id: string; role: string },
+    @Param('listingId') listingId: string,
+  ) {
+    return this.ratingsService.getListingRatingEligibility(user, listingId);
+  }
+
   @Put('listings/:listingId')
   @UseGuards(JwtAuthGuard)
   upsertListingRating(

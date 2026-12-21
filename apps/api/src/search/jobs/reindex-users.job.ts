@@ -27,7 +27,12 @@ const userReindexSelect = {
   _count: {
     select: {
       listings: true,
-      sellerRatingsReceived: true,
+      sellerRatingsReceived: {
+        where: {
+          reviewStatus: SellerReviewStatus.APPROVED,
+          review: { not: null },
+        },
+      },
     },
   },
 } satisfies Prisma.UserSelect;
@@ -132,6 +137,7 @@ export class ReindexUsersJob {
       by: ['sellerId'],
       where: {
         sellerId: { in: userIds },
+        reviewStatus: SellerReviewStatus.APPROVED,
       },
       _avg: {
         stars: true,

@@ -1,4 +1,10 @@
 import {
+  cancelListingPaymentRequests,
+  refundListingWalletCharges,
+  listingApprovalBillingVersion,
+} from './listing-billing';
+import { withSellerQuotaLock } from '../common/seller-quota-lock';
+import {
   BadRequestException,
   ForbiddenException,
   Injectable,
@@ -127,6 +133,9 @@ const safeSellerSelect = {
     include: {
       privilegeTier: true,
       badgeAssignments: {
+        where: {
+          badgeType: { isActive: true, isHidden: false },
+        },
         include: {
           badgeType: true,
         },
@@ -217,7 +226,11 @@ type SellerRatingSummary = {
 type ListingWithSeller = {
   id: string;
   sellerId: string;
-  seller: object | null;
+  seller: {
+    sellerProfile?: Prisma.SellerProfileGetPayload<{
+      include: { badgeAssignments: { include: { badgeType: true } } };
+    }> | null;
+  } | null;
 };
 
 type ListingEngagementStats = {
@@ -301,6 +314,11 @@ type ListingQuotaPolicy = {
   listingFeeCurrency: string;
   activeListingLimit?: number | null;
   pendingListingLimit?: number | null;
+  freeQuotaCategoryIds?: string[];
+  activeQuotaCategoryIds?: string[];
+  pendingQuotaCategoryIds?: string[];
+  tierName?: string;
+  ruleSources?: Record<string, string | null>;
 };
 
 const defaultPriorityRules = [
@@ -939,7 +957,9 @@ export class ListingsService implements OnModuleInit {
     }
 
     this.lastListingExpirySweepAt = now;
-    this.listingExpirySweepPromise = this.expireAndUnindexListings(new Date(now))
+    this.listingExpirySweepPromise = this.expireAndUnindexListings(
+      new Date(now),
+    )
       .catch((error) => {
         this.lastListingExpirySweepAt = 0;
         throw error;
@@ -960,9 +980,11 @@ export class ListingsService implements OnModuleInit {
     });
     for (let i = 0; i < expired.length; i += 10) {
       await Promise.all(
-        expired.slice(i, i + 10).map(({ id }) =>
-          this.deleteListingSearchProjection(id, 'expiration'),
-        ),
+        expired
+          .slice(i, i + 10)
+          .map(({ id }) =>
+            this.deleteListingSearchProjection(id, 'expiration'),
+          ),
       );
     }
   }
@@ -1457,6 +1479,30 @@ export class ListingsService implements OnModuleInit {
   }
 
   async create(user: ActingUser, createListingDto: CreateListingDto) {
+    const afterCommit: Array<() => Promise<void>> = [];
+    const listing = isAdminRole(user.role)
+      ? await this.createWithQuota(
+          user,
+          createListingDto,
+          this.prisma,
+          afterCommit,
+        )
+      : await withSellerQuotaLock(this.prisma, user.id, (tx) =>
+          this.createWithQuota(user, createListingDto, tx, afterCommit),
+        );
+    for (const effect of afterCommit) await effect();
+    return {
+      ...(await this.attachSellerRatingSummary(listing)),
+      feeDecision: await this.submissionFeeDecision(listing),
+    };
+  }
+
+  private async createWithQuota(
+    user: ActingUser,
+    createListingDto: CreateListingDto,
+    db: Prisma.TransactionClient,
+    afterCommit: Array<() => Promise<void>>,
+  ) {
     const isAdmin = isAdminRole(user.role);
 
     if (!isAdmin) {
@@ -1470,12 +1516,36 @@ export class ListingsService implements OnModuleInit {
       user.id,
       createListingDto.images,
     );
+    const keyedListing = clientDraftKey
+      ? await db.listing.findUnique({
+          where: {
+            sellerId_clientDraftKey: {
+              sellerId: user.id,
+              clientDraftKey,
+            },
+          },
+          include: listingInclude,
+        })
+      : null;
+
+    if (keyedListing && keyedListing.status !== ListingStatus.DRAFT) {
+      this.logger.log(
+        `Listing ${keyedListing.id} Elasticsearch indexing skipped after create: idempotent listing already exists`,
+      );
+      return withoutListHeavyAttributes(keyedListing);
+    }
+
     const quotaPolicy = isAdmin
       ? await this.getListingQuotaPolicy()
       : await this.getListingQuotaPolicy(user.id, category.id);
 
     if (!isAdmin) {
-      await this.assertSellerListingCapacity(user.id, quotaPolicy);
+      await this.assertSellerListingCapacity(
+        user.id,
+        quotaPolicy,
+        undefined,
+        db,
+      );
     }
     const paymentMode = isAdmin
       ? (createListingDto.listingPaymentMode ?? ListingPaymentMode.FREE)
@@ -1483,10 +1553,16 @@ export class ListingsService implements OnModuleInit {
           user.id,
           createListingDto.listingPaymentMode,
           quotaPolicy,
+          db,
         );
-    const status = isAdmin
+    const requestedStatus = isAdmin
       ? (createListingDto.status ?? ListingStatus.ACTIVE)
       : ListingStatus.PENDING;
+    const status =
+      requestedStatus === ListingStatus.ACTIVE &&
+      paymentMode === ListingPaymentMode.PAID
+        ? ListingStatus.PENDING
+        : requestedStatus;
     const listingData: Prisma.ListingCreateArgs['data'] = {
       clientDraftKey,
       title: createListingDto.title,
@@ -1506,30 +1582,9 @@ export class ListingsService implements OnModuleInit {
         ? { create: images.map((image) => this.toListingImageCreate(image)) }
         : undefined,
     };
-    const keyedListing = clientDraftKey
-      ? await this.prisma.listing.findUnique({
-          where: {
-            sellerId_clientDraftKey: {
-              sellerId: user.id,
-              clientDraftKey,
-            },
-          },
-          include: listingInclude,
-        })
-      : null;
-
-    if (keyedListing && keyedListing.status !== ListingStatus.DRAFT) {
-      this.logger.log(
-        `Listing ${keyedListing.id} Elasticsearch indexing skipped after create: idempotent listing already exists`,
-      );
-      return this.attachSellerRatingSummary(
-        withoutListHeavyAttributes(keyedListing),
-      );
-    }
-
     const matchingDraft =
       keyedListing ??
-      (await this.prisma.listing.findFirst({
+      (await db.listing.findFirst({
         where: {
           sellerId: user.id,
           status: ListingStatus.DRAFT,
@@ -1547,7 +1602,7 @@ export class ListingsService implements OnModuleInit {
       }));
 
     if (matchingDraft) {
-      const updatedDraft = await this.prisma.listing.update({
+      const updatedDraft = await db.listing.update({
         where: { id: matchingDraft.id },
         data: {
           ...listingData,
@@ -1560,32 +1615,29 @@ export class ListingsService implements OnModuleInit {
         include: listingInclude,
       });
 
-      await this.attachPreparedImagesToListing(updatedDraft.id, images);
-      await this.synchronizeListingSearchProjection(
-        updatedDraft,
-        'create from matching draft',
-        matchingDraft.status,
-      );
+      afterCommit.push(async () => {
+        await this.attachPreparedImagesToListing(updatedDraft.id, images);
+        await this.synchronizeListingSearchProjection(
+          updatedDraft,
+          'create from matching draft',
+          matchingDraft.status,
+        );
+      });
 
-      return this.attachSellerRatingSummary(updatedDraft);
+      return updatedDraft;
     }
 
-    const listing =
-      paymentMode === ListingPaymentMode.PAID && !isAdmin
-        ? await this.createPaidListingWithFeeTransaction({
-            user,
-            listingData,
-            policy: quotaPolicy,
-          })
-        : await this.prisma.listing.create({
-            data: listingData,
-            include: listingInclude,
-          });
+    const listing = await db.listing.create({
+      data: listingData,
+      include: listingInclude,
+    });
 
-    await this.attachPreparedImagesToListing(listing.id, images);
-    await this.synchronizeListingSearchProjection(listing, 'create');
+    afterCommit.push(async () => {
+      await this.attachPreparedImagesToListing(listing.id, images);
+      await this.synchronizeListingSearchProjection(listing, 'create');
+    });
 
-    return this.attachSellerRatingSummary(listing);
+    return listing;
   }
 
   async bulkImport(user: { id: string }, dto: BulkImportListingsDto) {
@@ -1668,6 +1720,14 @@ export class ListingsService implements OnModuleInit {
           );
         }
 
+        if (
+          existing?.listingPaymentMode === ListingPaymentMode.PAID &&
+          existing.status !== ListingStatus.ACTIVE
+        ) {
+          throw new BadRequestException(
+            'Paid listings must be approved through the listing review flow',
+          );
+        }
         const category = categoriesBySlug.get(row.categorySlug.trim());
 
         if (!category) {
@@ -1695,6 +1755,10 @@ export class ListingsService implements OnModuleInit {
             'Seller ID, seller email, or seller phone is required',
           );
         }
+
+        await this.requireSellerProfilesService().assertApprovedSeller(
+          seller.id,
+        );
 
         const attributes = this.normalizeBulkImportAttributes(
           category,
@@ -1942,18 +2006,60 @@ export class ListingsService implements OnModuleInit {
     return draft;
   }
 
-  async getMyListingQuota(userId: string) {
-    const policy = await this.getListingQuotaPolicy(userId);
-    const used = await this.countUsedFreeListings(userId);
+  async getMyListingQuota(userId: string, categorySlug?: string) {
+    const category = categorySlug
+      ? await this.resolveCategory(categorySlug)
+      : undefined;
+    const policy = await this.getListingQuotaPolicy(userId, category?.id);
+    const [used, activeCount, pendingCount] = await Promise.all([
+      this.countUsedFreeListings(userId, policy.freeQuotaCategoryIds),
+      this.prisma.listing.count({
+        where: {
+          sellerId: userId,
+          status: ListingStatus.ACTIVE,
+          ...(policy.activeQuotaCategoryIds
+            ? { categoryId: { in: policy.activeQuotaCategoryIds } }
+            : {}),
+        },
+      }),
+      this.prisma.listing.count({
+        where: {
+          sellerId: userId,
+          status: ListingStatus.PENDING,
+          ...(policy.pendingQuotaCategoryIds
+            ? { categoryId: { in: policy.pendingQuotaCategoryIds } }
+            : {}),
+        },
+      }),
+    ]);
+    const now = getCurrentMonthStart();
     const remaining = Math.max(policy.freeListingAllowance - used, 0);
-
     return {
+      categoryId: category?.id ?? null,
+      tierName: policy.tierName,
+      ruleSources: policy.ruleSources,
       freeListingAllowance: policy.freeListingAllowance,
       freeListingUsed: used,
       freeListingRemaining: remaining,
       listingFeeAmount: policy.listingFeeAmount.toFixed(2),
       listingFeeCurrency: policy.listingFeeCurrency,
-      paidListingFallbackEnabled: true,
+      paidListingFallbackEnabled: !policy.listingFeeAmount.isZero(),
+      effectiveFeeAmount:
+        remaining > 0 ? '0.00' : policy.listingFeeAmount.toFixed(2),
+      activeListingLimit: policy.activeListingLimit ?? null,
+      pendingListingLimit: policy.pendingListingLimit ?? null,
+      activeListingCount: activeCount,
+      pendingListingCount: pendingCount,
+      canSubmit:
+        (policy.activeListingLimit == null ||
+          activeCount < policy.activeListingLimit) &&
+        (policy.pendingListingLimit == null ||
+          pendingCount < policy.pendingListingLimit),
+      resetTimezone: 'UTC',
+      periodStartsAt: now.toISOString(),
+      resetsAt: new Date(
+        Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1),
+      ).toISOString(),
     };
   }
 
@@ -2009,7 +2115,39 @@ export class ListingsService implements OnModuleInit {
     id: string,
     createListingDto: CreateListingDto,
   ) {
-    const listing = await this.prisma.listing.findUnique({
+    const afterCommit: Array<() => Promise<void>> = [];
+    const listing = isAdminRole(user.role)
+      ? await this.publishDraftWithQuota(
+          user,
+          id,
+          createListingDto,
+          this.prisma,
+          afterCommit,
+        )
+      : await withSellerQuotaLock(this.prisma, user.id, (tx) =>
+          this.publishDraftWithQuota(
+            user,
+            id,
+            createListingDto,
+            tx,
+            afterCommit,
+          ),
+        );
+    for (const effect of afterCommit) await effect();
+    return {
+      ...(await this.attachSellerRatingSummary(listing)),
+      feeDecision: await this.submissionFeeDecision(listing),
+    };
+  }
+
+  private async publishDraftWithQuota(
+    user: ActingUser,
+    id: string,
+    createListingDto: CreateListingDto,
+    db: Prisma.TransactionClient,
+    afterCommit: Array<() => Promise<void>>,
+  ) {
+    const listing = await db.listing.findUnique({
       where: { id },
       include: { images: true },
     });
@@ -2038,21 +2176,31 @@ export class ListingsService implements OnModuleInit {
       ? await this.getListingQuotaPolicy()
       : await this.getListingQuotaPolicy(user.id, category.id);
     if (!isAdmin) {
-      await this.assertSellerListingCapacity(user.id, quotaPolicy, listing.id);
+      await this.assertSellerListingCapacity(
+        user.id,
+        quotaPolicy,
+        listing.id,
+        db,
+      );
     }
     const images = await this.prepareListingImages(
       user.id,
       createListingDto.images,
       listing.images ?? [],
     );
-    const status = isAdmin ? ListingStatus.ACTIVE : ListingStatus.PENDING;
     const paymentMode = isAdmin
       ? (createListingDto.listingPaymentMode ?? listing.listingPaymentMode)
       : await this.resolveListingPaymentMode(
           user.id,
           createListingDto.listingPaymentMode,
           quotaPolicy,
+          db,
         );
+
+    const status =
+      isAdmin && paymentMode === ListingPaymentMode.FREE
+        ? ListingStatus.ACTIVE
+        : ListingStatus.PENDING;
 
     const updateData: Prisma.ListingUpdateArgs['data'] = {
       title: createListingDto.title,
@@ -2072,37 +2220,22 @@ export class ListingsService implements OnModuleInit {
         create: images?.map((image) => this.toListingImageCreate(image)) ?? [],
       },
     };
-    const updatedDraft =
-      paymentMode === ListingPaymentMode.PAID && !isAdmin
-        ? await this.prisma.$transaction(async (tx) => {
-            const draft = await tx.listing.update({
-              where: { id },
-              data: updateData,
-              include: listingInclude,
-            });
+    const updatedDraft = await db.listing.update({
+      where: { id },
+      data: updateData,
+      include: listingInclude,
+    });
 
-            await this.ensurePaidListingFeeCollected(tx, {
-              userId: user.id,
-              listingId: draft.id,
-              policy: quotaPolicy,
-            });
+    afterCommit.push(async () => {
+      await this.attachPreparedImagesToListing(updatedDraft.id, images);
+      await this.synchronizeListingSearchProjection(
+        updatedDraft,
+        'publish draft',
+        listing.status,
+      );
+    });
 
-            return draft;
-          })
-        : await this.prisma.listing.update({
-            where: { id },
-            data: updateData,
-            include: listingInclude,
-          });
-
-    await this.attachPreparedImagesToListing(updatedDraft.id, images);
-    await this.synchronizeListingSearchProjection(
-      updatedDraft,
-      'publish draft',
-      listing.status,
-    );
-
-    return this.attachSellerRatingSummary(updatedDraft);
+    return updatedDraft;
   }
 
   async findAll(query: QueryListingsDto, includeHidden = false) {
@@ -2534,7 +2667,42 @@ export class ListingsService implements OnModuleInit {
     id: string,
     updateListingDto: UpdateListingDto,
   ) {
-    const listing = await this.prisma.listing.findUnique({
+    if (
+      isAdminRole(user.role) &&
+      (updateListingDto.status === ListingStatus.ACTIVE ||
+        updateListingDto.status === ListingStatus.REJECTED)
+    ) {
+      if (hasModeratedListingChanges(updateListingDto)) {
+        throw new BadRequestException(
+          'Save listing content before approving it',
+        );
+      }
+      return this.moderate(user, id, { status: updateListingDto.status });
+    }
+    const afterCommit: Array<() => Promise<void>> = [];
+    const listing = isAdminRole(user.role)
+      ? await this.updateWithQuota(
+          user,
+          id,
+          updateListingDto,
+          this.prisma,
+          afterCommit,
+        )
+      : await withSellerQuotaLock(this.prisma, user.id, (tx) =>
+          this.updateWithQuota(user, id, updateListingDto, tx, afterCommit),
+        );
+    for (const effect of afterCommit) await effect();
+    return this.attachSellerRatingSummary(listing);
+  }
+
+  private async updateWithQuota(
+    user: ActingUser,
+    id: string,
+    updateListingDto: UpdateListingDto,
+    db: Prisma.TransactionClient,
+    afterCommit: Array<() => Promise<void>>,
+  ) {
+    const listing = await db.listing.findUnique({
       where: { id },
       include: { images: true },
     });
@@ -2578,13 +2746,21 @@ export class ListingsService implements OnModuleInit {
         : undefined;
     const shouldResubmitForModeration =
       !isAdmin && hasModeratedListingChanges(updateListingDto);
+    if (
+      shouldResubmitForModeration ||
+      (isAdmin && updateListingDto.status === ListingStatus.ACTIVE)
+    ) {
+      await this.requireSellerProfilesService().assertApprovedSeller(
+        listing.sellerId,
+      );
+    }
     const nextStatus = isAdmin
       ? updateListingDto.status
       : (ownerLifecycleStatus ??
         (shouldResubmitForModeration ? ListingStatus.PENDING : undefined));
     const lifecycleTargetCategory =
       lifecycleCategory ??
-      (await this.prisma.category.findUnique({
+      (await db.category.findUnique({
         where: { id: categoryId },
       })) ??
       (await this.resolveDraftCategory());
@@ -2596,7 +2772,31 @@ export class ListingsService implements OnModuleInit {
       );
     }
 
-    const updatedListing = await this.prisma.listing.update({
+    let resubmissionPolicy: ListingQuotaPolicy | undefined;
+    let paymentMode: ListingPaymentMode | undefined;
+    if (shouldResubmitForModeration) {
+      resubmissionPolicy = await this.getListingQuotaPolicy(
+        user.id,
+        categoryId,
+      );
+      await this.assertSellerListingCapacity(
+        user.id,
+        resubmissionPolicy,
+        id,
+        db,
+      );
+      paymentMode = await this.resolveListingPaymentMode(
+        user.id,
+        undefined,
+        resubmissionPolicy,
+        db,
+        id,
+      );
+    }
+    if (shouldResubmitForModeration) {
+      await cancelListingPaymentRequests(db, id);
+    }
+    const updatedListing = await db.listing.update({
       where: { id },
       data: {
         title: updateListingDto.title,
@@ -2610,6 +2810,7 @@ export class ListingsService implements OnModuleInit {
         latitude: updateListingDto.latitude,
         longitude: updateListingDto.longitude,
         status: nextStatus,
+        listingPaymentMode: paymentMode,
         ...(nextStatus
           ? this.getLifecycleDataForStatus(nextStatus, lifecycleTargetCategory)
           : {}),
@@ -2626,14 +2827,16 @@ export class ListingsService implements OnModuleInit {
       include: listingInclude,
     });
 
-    await this.attachPreparedImagesToListing(updatedListing.id, images);
-    await this.synchronizeListingSearchProjection(
-      updatedListing,
-      'update',
-      listing.status,
-    );
+    afterCommit.push(async () => {
+      await this.attachPreparedImagesToListing(updatedListing.id, images);
+      await this.synchronizeListingSearchProjection(
+        updatedListing,
+        'update',
+        listing.status,
+      );
+    });
 
-    return this.attachSellerRatingSummary(updatedListing);
+    return updatedListing;
   }
 
   async findMine(userId: string) {
@@ -2826,83 +3029,457 @@ export class ListingsService implements OnModuleInit {
   }
 
   async moderate(user: { id: string }, id: string, dto: ModerateListingDto) {
+    const owner = await this.prisma.listing.findUnique({
+      where: { id },
+      select: { sellerId: true },
+    });
+    if (!owner) throw new NotFoundException('Listing not found');
+    let newRequest:
+      | Awaited<ReturnType<Prisma.TransactionClient['transaction']['create']>>
+      | undefined;
+    const result = await withSellerQuotaLock(
+      this.prisma,
+      owner.sellerId,
+      async (tx) => {
+        const listing = await tx.listing.findUnique({
+          where: { id },
+          include: { category: true },
+        });
+        if (!listing || listing.status === ListingStatus.DELETED)
+          throw new NotFoundException('Listing not found');
+        if (listing.status === ListingStatus.PENDING && !listing.approvedAt) {
+          await refundListingWalletCharges(tx, id, listing.sellerId, true);
+        }
+        let status = dto.status;
+        if (dto.status === ListingStatus.ACTIVE) {
+          await this.requireSellerProfilesService().assertApprovedSeller(
+            listing.sellerId,
+          );
+          if (listing.status === ListingStatus.ACTIVE) return listing;
+          const policy = await this.getListingQuotaPolicy(
+            listing.sellerId,
+            listing.categoryId,
+          );
+          const existing = await tx.transaction.findFirst({
+            where: {
+              listingId: id,
+              type: TransactionType.LISTING_FEE,
+              status: {
+                in: [TransactionStatus.PENDING, TransactionStatus.SUCCEEDED],
+              },
+            },
+            orderBy: { createdAt: 'desc' },
+          });
+          const isApprovalPayment =
+            existing &&
+            readSettingObject(existing.metadata).billingVersion ===
+              listingApprovalBillingVersion;
+          const amount =
+            listing.listingPaymentMode === ListingPaymentMode.FREE
+              ? new Prisma.Decimal(0)
+              : policy.listingFeeAmount;
+          if (
+            amount.gt(0) &&
+            !(
+              isApprovalPayment &&
+              existing.status === TransactionStatus.SUCCEEDED
+            )
+          ) {
+            status = ListingStatus.PENDING;
+            if (
+              !(
+                isApprovalPayment &&
+                existing.status === TransactionStatus.PENDING
+              )
+            ) {
+              await cancelListingPaymentRequests(tx, id);
+              newRequest = await tx.transaction.create({
+                data: {
+                  listingId: id,
+                  userId: listing.sellerId,
+                  type: TransactionType.LISTING_FEE,
+                  status: TransactionStatus.PENDING,
+                  amount,
+                  currency: policy.listingFeeCurrency,
+                  provider: 'wallet',
+                  metadata: {
+                    billingVersion: listingApprovalBillingVersion,
+                    approvedById: user.id,
+                    approvedAt: new Date().toISOString(),
+                  },
+                },
+              });
+            }
+          } else {
+            await cancelListingPaymentRequests(tx, id);
+            await this.assertActiveListingCapacity(
+              tx,
+              listing.sellerId,
+              policy,
+              id,
+            );
+          }
+        } else if (dto.status === ListingStatus.REJECTED) {
+          await cancelListingPaymentRequests(tx, id);
+          await refundListingWalletCharges(tx, id, listing.sellerId);
+        } else {
+          await cancelListingPaymentRequests(tx, id);
+        }
+        return tx.listing.update({
+          where: { id },
+          data: {
+            status,
+            ...(status === ListingStatus.ACTIVE
+              ? this.getLifecycleDataForStatus(status, listing.category)
+              : {}),
+            reviewedById: user.id,
+            reviewedAt: new Date(),
+            approvedAt:
+              dto.status === ListingStatus.ACTIVE
+                ? (listing.approvedAt ?? new Date())
+                : null,
+            rejectedAt:
+              dto.status === ListingStatus.REJECTED ? new Date() : null,
+            rejectionReason:
+              dto.status === ListingStatus.REJECTED
+                ? (dto.reason ?? null)
+                : null,
+            ...(status !== ListingStatus.ACTIVE
+              ? { publishedAt: null, expiresAt: null }
+              : {}),
+          },
+        });
+      },
+    );
     const listing = await this.prisma.listing.findUnique({
       where: { id },
-      include: {
-        category: true,
-      },
-    });
-
-    if (!listing) {
-      throw new NotFoundException('Listing not found');
-    }
-
-    const moderatedListing = await this.prisma.$transaction(async (tx) => {
-      const nextListing = await tx.listing.update({
-        where: { id },
-        data: {
-          status: dto.status,
-          ...this.getLifecycleDataForStatus(dto.status, listing.category),
-          reviewedById: user.id,
-          reviewedAt: new Date(),
-          approvedAt:
-            dto.status === ListingStatus.ACTIVE ? new Date() : undefined,
-          rejectedAt:
-            dto.status === ListingStatus.REJECTED ? new Date() : undefined,
-          rejectionReason:
-            dto.status === ListingStatus.REJECTED ? (dto.reason ?? null) : null,
-        },
-        select: {
-          id: true,
-          sellerId: true,
-          title: true,
-          status: true,
-        },
-      });
-
-      if (dto.status === ListingStatus.REJECTED) {
-        await this.refundListingFeeToWalletIfEligible(
-          tx,
-          nextListing.id,
-          nextListing.sellerId,
-        );
-      }
-
-      return nextListing;
-    });
-
-    const updatedListing = await this.prisma.listing.findUnique({
-      where: { id: moderatedListing.id },
       include: listingInclude,
     });
-
-    if (!updatedListing) {
-      throw new NotFoundException('Listing not found');
-    }
-
-    if (listing.status !== moderatedListing.status) {
+    if (!listing) throw new NotFoundException('Listing not found');
+    if (newRequest) {
       try {
-        await this.notifications?.notifyListingStatusChanged({
-          userId: moderatedListing.sellerId,
-          actorId: user.id,
-          listingId: moderatedListing.id,
-          listingTitle: moderatedListing.title,
-          status: moderatedListing.status,
+        await this.notifications?.notifyPaymentRequested({
+          userId: owner.sellerId,
+          transactionId: newRequest.id,
+          listingId: id,
+          listingTitle: listing.title,
+          type: TransactionType.LISTING_FEE,
+          amount: newRequest.amount,
+          currency: newRequest.currency,
         });
       } catch {
         this.logger.warn(
-          `Could not persist listing moderation notification for ${id}`,
+          `Could not persist listing payment request notification for ${id}`,
         );
       }
     }
+    try {
+      await this.notifications?.notifyListingStatusChanged({
+        userId: listing.sellerId,
+        actorId: user.id,
+        listingId: id,
+        listingTitle: listing.title,
+        status: result.status,
+        body:
+          dto.status === ListingStatus.ACTIVE &&
+          result.status === ListingStatus.PENDING
+            ? 'Your listing is approved. Complete payment to publish it.'
+            : undefined,
+        metadata: {
+          approvalStatus:
+            result.approvedAt && result.status === ListingStatus.PENDING
+              ? 'APPROVED_PENDING_PAYMENT'
+              : result.status,
+          deepLink: '/my-listings',
+        },
+      });
+    } catch {
+      this.logger.warn(
+        `Could not persist listing review notification for ${id}`,
+      );
+    }
+    await this.synchronizeListingSearchProjection(listing, 'moderation');
+    return {
+      ...(await this.attachSellerRatingSummary(listing)),
+      feeDecision: await this.getListingFeeDecision(id),
+      approvalStatus:
+        result.approvedAt && result.status === ListingStatus.PENDING
+          ? 'APPROVED_PENDING_PAYMENT'
+          : result.status,
+    };
+  }
 
-    await this.synchronizeListingSearchProjection(
-      updatedListing,
-      'moderation',
-      listing.status,
+  private async assertActiveListingCapacity(
+    tx: Prisma.TransactionClient,
+    sellerId: string,
+    policy: ListingQuotaPolicy,
+    ignoreId: string,
+  ) {
+    if (policy.activeListingLimit == null) return;
+    const active = await tx.listing.count({
+      where: {
+        sellerId,
+        status: ListingStatus.ACTIVE,
+        id: { not: ignoreId },
+        ...(policy.activeQuotaCategoryIds
+          ? { categoryId: { in: policy.activeQuotaCategoryIds } }
+          : {}),
+      },
+    });
+    if (active >= policy.activeListingLimit)
+      throw new ForbiddenException(
+        'Your seller tier has reached its active listing limit',
+      );
+  }
+
+  private submissionFeeDecision(listing: {
+    id: string;
+    status: ListingStatus;
+    currency: string;
+    approvedAt?: Date | null;
+  }) {
+    if (listing.approvedAt) return this.getListingFeeDecision(listing.id);
+    return Promise.resolve({
+      status:
+        listing.status === ListingStatus.ACTIVE
+          ? 'FREE'
+          : listing.status === ListingStatus.REJECTED
+            ? 'REJECTED'
+            : 'AWAITING_APPROVAL',
+      requiresCheckout: false,
+      amount: '0.00',
+      currency: listing.currency,
+      transactionId: null,
+      checkoutPath: null,
+      availableMethods: [],
+    });
+  }
+
+  async getListingFeeDecision(id: string) {
+    const listing = await this.prisma.listing.findUnique({ where: { id } });
+    if (!listing) throw new NotFoundException('Listing not found');
+    const payment = await this.prisma.transaction.findFirst({
+      where: {
+        listingId: id,
+        type: TransactionType.LISTING_FEE,
+        status: {
+          in: [TransactionStatus.PENDING, TransactionStatus.SUCCEEDED],
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    const approvedPayment =
+      payment &&
+      readSettingObject(payment.metadata).billingVersion ===
+        listingApprovalBillingVersion
+        ? payment
+        : null;
+    const rejected = listing.status === ListingStatus.REJECTED;
+    const canPay =
+      listing.status === ListingStatus.PENDING &&
+      Boolean(listing.approvedAt) &&
+      approvedPayment?.status === TransactionStatus.PENDING;
+    return {
+      status: rejected
+        ? 'REJECTED'
+        : canPay
+          ? 'PAYMENT_REQUIRED'
+          : approvedPayment?.status === TransactionStatus.SUCCEEDED
+            ? 'PAID'
+            : listing.status === ListingStatus.ACTIVE
+              ? 'FREE'
+              : 'AWAITING_APPROVAL',
+      requiresCheckout: Boolean(canPay),
+      amount: rejected
+        ? '0.00'
+        : (approvedPayment?.amount.toFixed(2) ?? '0.00'),
+      currency: approvedPayment?.currency ?? listing.currency,
+      transactionId: approvedPayment?.id ?? null,
+      checkoutPath: canPay ? `/listings/${id}/checkout` : null,
+      availableMethods: canPay ? ['WALLET'] : [],
+    };
+  }
+
+  async getListingFeeDecisionForActor(user: ActingUser, id: string) {
+    const listing = await this.prisma.listing.findUnique({
+      where: { id },
+      select: { sellerId: true },
+    });
+    if (!listing || (!isAdminRole(user.role) && listing.sellerId !== user.id))
+      throw new NotFoundException('Listing not found');
+    return this.getListingFeeDecision(id);
+  }
+
+  async payListingFeeFromWallet(user: ActingUser, id: string) {
+    await this.requireSellerProfilesService().assertApprovedSeller(user.id);
+    const listing = await withSellerQuotaLock(
+      this.prisma,
+      user.id,
+      async (tx) => {
+        const item = await tx.listing.findUnique({
+          where: { id },
+          include: { category: true },
+        });
+        if (!item || item.sellerId !== user.id)
+          throw new NotFoundException('Listing not found');
+        const payment = await tx.transaction.findFirst({
+          where: {
+            listingId: id,
+            userId: user.id,
+            type: TransactionType.LISTING_FEE,
+            status: {
+              in: [TransactionStatus.PENDING, TransactionStatus.SUCCEEDED],
+            },
+          },
+          orderBy: { createdAt: 'desc' },
+        });
+        if (
+          item.status === ListingStatus.ACTIVE &&
+          payment?.status === TransactionStatus.SUCCEEDED
+        )
+          return item;
+        if (
+          item.status !== ListingStatus.PENDING ||
+          !item.approvedAt ||
+          !payment ||
+          payment.status !== TransactionStatus.PENDING ||
+          readSettingObject(payment.metadata).billingVersion !==
+            listingApprovalBillingVersion
+        )
+          throw new BadRequestException(
+            'Only an approved listing with a pending payment request can be paid',
+          );
+        const policy = await this.getListingQuotaPolicy(
+          user.id,
+          item.categoryId,
+        );
+        await this.assertActiveListingCapacity(tx, user.id, policy, id);
+        const [wallet] = await tx.walletAccount.updateManyAndReturn({
+          where: {
+            userId: user.id,
+            currency: payment.currency,
+            balance: { gte: payment.amount },
+          },
+          data: { balance: { decrement: payment.amount } },
+        });
+        if (!wallet)
+          throw new BadRequestException(
+            'Insufficient wallet balance or wallet currency mismatch',
+          );
+        await tx.walletLedger.create({
+          data: {
+            walletId: wallet.id,
+            transactionId: payment.id,
+            type: 'LISTING_FEE',
+            amount: payment.amount.negated(),
+            currency: payment.currency,
+            balanceAfter: wallet.balance,
+            metadata: {
+              listingId: id,
+              billingVersion: listingApprovalBillingVersion,
+            },
+          },
+        });
+        await tx.transaction.update({
+          where: { id: payment.id },
+          data: {
+            status: TransactionStatus.SUCCEEDED,
+            provider: 'wallet',
+            providerRef: `wallet-approved:${payment.id}`,
+            metadata: {
+              ...readSettingObject(payment.metadata),
+              paidAt: new Date().toISOString(),
+            },
+          },
+        });
+        return tx.listing.update({
+          where: { id },
+          data: {
+            status: ListingStatus.ACTIVE,
+            ...this.getLifecycleDataForStatus(
+              ListingStatus.ACTIVE,
+              item.category,
+            ),
+            approvedAt: item.approvedAt,
+          },
+        });
+      },
     );
+    const updated = await this.prisma.listing.findUnique({
+      where: { id: listing.id },
+      include: listingInclude,
+    });
+    if (!updated) throw new NotFoundException('Listing not found');
+    await this.synchronizeListingSearchProjection(
+      updated,
+      'approved listing payment',
+    );
+    return {
+      listing: updated,
+      feeDecision: await this.getListingFeeDecision(id),
+    };
+  }
 
-    return this.attachSellerRatingSummary(updatedListing);
+  async reconcileLegacyListingCharges(limit = 100, sellerId?: string) {
+    const candidates = await this.prisma.listing.findMany({
+      where: {
+        ...(sellerId ? { sellerId } : {}),
+        status: { in: [ListingStatus.PENDING, ListingStatus.REJECTED] },
+        approvedAt: null,
+        transactions: {
+          some: {
+            type: TransactionType.LISTING_FEE,
+            OR: [
+              { status: TransactionStatus.SUCCEEDED, provider: 'wallet' },
+              { status: TransactionStatus.PENDING },
+            ],
+          },
+        },
+      },
+      select: { id: true, sellerId: true },
+      take: Math.min(limit, 100),
+    });
+    const results: Array<{
+      listingId: string;
+      refunded?: number;
+      error?: string;
+    }> = [];
+    for (const candidate of candidates) {
+      try {
+        const refunded = await withSellerQuotaLock(
+          this.prisma,
+          candidate.sellerId,
+          async (tx) => {
+            const item = await tx.listing.findUnique({
+              where: { id: candidate.id },
+            });
+            if (
+              !item ||
+              item.approvedAt ||
+              ![ListingStatus.PENDING, ListingStatus.REJECTED].includes(
+                item.status as 'PENDING' | 'REJECTED',
+              )
+            )
+              return 0;
+            const count = await refundListingWalletCharges(
+              tx,
+              item.id,
+              item.sellerId,
+              true,
+            );
+            await cancelListingPaymentRequests(tx, item.id);
+            return count;
+          },
+        );
+        results.push({ listingId: candidate.id, refunded });
+      } catch {
+        results.push({
+          listingId: candidate.id,
+          error: 'Charge requires manual reconciliation; no changes committed',
+        });
+      }
+    }
+    return { processed: results.length, results };
   }
 
   async updatePriorityOverride(
@@ -3056,259 +3633,54 @@ export class ListingsService implements OnModuleInit {
     });
   }
 
-  private async createPaidListingWithFeeTransaction({
-    user,
-    listingData,
-    policy,
-  }: {
-    user: ActingUser;
-    listingData: Prisma.ListingCreateArgs['data'];
-    policy: ListingQuotaPolicy;
-  }) {
-    return this.prisma.$transaction(async (tx) => {
-      const createdListing = await tx.listing.create({
-        data: listingData,
-        include: listingInclude,
-      });
-
-      await this.collectListingFeeFromWallet(tx, {
-        userId: user.id,
-        listingId: createdListing.id,
-        policy,
-      });
-
-      return createdListing;
-    });
-  }
-
-  private async ensurePaidListingFeeCollected(
-    tx: Prisma.TransactionClient,
-    input: {
-      userId: string;
-      listingId: string;
-      policy: ListingQuotaPolicy;
-    },
-  ) {
-    const existingPaidFee = await tx.transaction.findFirst({
-      where: {
-        listingId: input.listingId,
-        userId: input.userId,
-        type: TransactionType.LISTING_FEE,
-        status: {
-          in: [TransactionStatus.SUCCEEDED, TransactionStatus.REFUNDED],
-        },
-      },
-      select: { id: true },
-    });
-
-    if (existingPaidFee) {
-      return existingPaidFee;
-    }
-
-    return this.collectListingFeeFromWallet(tx, input);
-  }
-
-  private async collectListingFeeFromWallet(
-    tx: Prisma.TransactionClient,
-    input: {
-      userId: string;
-      listingId: string;
-      policy: ListingQuotaPolicy;
-    },
-  ) {
-    const { userId, listingId, policy } = input;
-    const wallet = await tx.walletAccount.upsert({
-      where: { userId },
-      update: {},
-      create: {
-        userId,
-        currency: policy.listingFeeCurrency,
-      },
-    });
-
-    if (wallet.currency !== policy.listingFeeCurrency) {
-      throw new BadRequestException(
-        'Wallet currency does not match listing fee currency',
-      );
-    }
-
-    if (new Prisma.Decimal(wallet.balance).lt(policy.listingFeeAmount)) {
-      throw new BadRequestException(
-        'Insufficient wallet balance for the listing fee',
-      );
-    }
-
-    const nextBalance = new Prisma.Decimal(wallet.balance).minus(
-      policy.listingFeeAmount,
-    );
-    const paidAt = new Date();
-    const transaction = await tx.transaction.create({
-      data: {
-        userId,
-        listingId,
-        type: TransactionType.LISTING_FEE,
-        status: TransactionStatus.SUCCEEDED,
-        amount: policy.listingFeeAmount,
-        currency: policy.listingFeeCurrency,
-        provider: 'wallet',
-        providerRef: `wallet:${userId}:${listingId}:${paidAt.getTime()}`,
-        metadata: {
-          reason: 'free_listing_quota_exhausted',
-          freeListingAllowance: policy.freeListingAllowance,
-          paidAt: paidAt.toISOString(),
-          walletPaidAt: paidAt.toISOString(),
-        },
-      },
-    });
-
-    await tx.walletAccount.update({
-      where: { id: wallet.id },
-      data: {
-        balance: nextBalance,
-      },
-    });
-    await tx.walletLedger.create({
-      data: {
-        walletId: wallet.id,
-        transactionId: transaction.id,
-        type: 'LISTING_FEE',
-        amount: policy.listingFeeAmount.mul(-1),
-        currency: policy.listingFeeCurrency,
-        balanceAfter: nextBalance,
-        metadata: {
-          listingId,
-          reason: 'free_listing_quota_exhausted',
-          freeListingAllowance: policy.freeListingAllowance,
-        },
-      },
-    });
-
-    return transaction;
-  }
-
-  private async refundListingFeeToWalletIfEligible(
-    tx: Prisma.TransactionClient,
-    listingId: string,
-    userId: string,
-  ) {
-    const feeTransaction = await tx.transaction.findFirst({
-      where: {
-        listingId,
-        userId,
-        type: TransactionType.LISTING_FEE,
-        status: TransactionStatus.SUCCEEDED,
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    if (!feeTransaction) {
-      return null;
-    }
-
-    const metadata = readSettingObject(feeTransaction.metadata);
-
-    if (metadata.refundedAt || metadata.refundTransactionId) {
-      return null;
-    }
-
-    const wallet = await tx.walletAccount.upsert({
-      where: { userId },
-      update: {},
-      create: {
-        userId,
-        currency: feeTransaction.currency,
-      },
-    });
-
-    if (wallet.currency !== feeTransaction.currency) {
-      throw new BadRequestException(
-        'Wallet currency does not match listing refund currency',
-      );
-    }
-
-    const nextBalance = new Prisma.Decimal(wallet.balance).plus(
-      feeTransaction.amount,
-    );
-    const refundedAt = new Date();
-    const refundTransaction = await tx.transaction.create({
-      data: {
-        userId,
-        listingId,
-        type: TransactionType.LISTING_FEE_REFUND,
-        status: TransactionStatus.SUCCEEDED,
-        amount: feeTransaction.amount,
-        currency: feeTransaction.currency,
-        provider: 'wallet',
-        providerRef: `wallet-refund:${userId}:${listingId}:${refundedAt.getTime()}`,
-        metadata: {
-          sourceTransactionId: feeTransaction.id,
-          refundedAt: refundedAt.toISOString(),
-        },
-      },
-    });
-
-    await tx.walletAccount.update({
-      where: { id: wallet.id },
-      data: {
-        balance: nextBalance,
-      },
-    });
-    await tx.walletLedger.create({
-      data: {
-        walletId: wallet.id,
-        transactionId: refundTransaction.id,
-        type: 'LISTING_FEE_REFUND',
-        amount: feeTransaction.amount,
-        currency: feeTransaction.currency,
-        balanceAfter: nextBalance,
-        metadata: {
-          listingId,
-          sourceTransactionId: feeTransaction.id,
-        },
-      },
-    });
-    await tx.transaction.update({
-      where: { id: feeTransaction.id },
-      data: {
-        status: TransactionStatus.REFUNDED,
-        metadata: {
-          ...metadata,
-          refundedAt: refundedAt.toISOString(),
-          refundTransactionId: refundTransaction.id,
-        },
-      },
-    });
-
-    return refundTransaction;
-  }
-
   private async resolveListingPaymentMode(
     sellerId: string,
     requestedMode: ListingPaymentMode | undefined,
     policy: ListingQuotaPolicy,
+    db: Prisma.TransactionClient = this.prisma,
+    ignoreListingId?: string,
   ) {
+    if (policy.listingFeeAmount.isZero()) {
+      return ListingPaymentMode.FREE;
+    }
     if (requestedMode === ListingPaymentMode.PAID) {
       return ListingPaymentMode.PAID;
     }
 
-    const usedFreeListings = await this.countUsedFreeListings(sellerId);
+    const usedFreeListings = await this.countUsedFreeListings(
+      sellerId,
+      policy.freeQuotaCategoryIds,
+      db,
+      ignoreListingId,
+    );
 
     return usedFreeListings < policy.freeListingAllowance
       ? ListingPaymentMode.FREE
       : ListingPaymentMode.PAID;
   }
 
-  private async countUsedFreeListings(sellerId: string) {
-    return this.prisma.listing.count({
+  private async countUsedFreeListings(
+    sellerId: string,
+    categoryIds?: string[],
+    db: Prisma.TransactionClient = this.prisma,
+    ignoreListingId?: string,
+  ) {
+    return db.listing.count({
       where: {
         sellerId,
+        ...(ignoreListingId ? { id: { not: ignoreListingId } } : {}),
         listingPaymentMode: ListingPaymentMode.FREE,
-        createdAt: { gte: getCurrentMonthStart() },
+        ...(categoryIds ? { categoryId: { in: categoryIds } } : {}),
+        OR: [
+          { submittedAt: { gte: getCurrentMonthStart() } },
+          { submittedAt: null, createdAt: { gte: getCurrentMonthStart() } },
+        ],
         status: {
           notIn: [
             ListingStatus.DRAFT,
             ListingStatus.DELETED,
             ListingStatus.REMOVED,
+            ListingStatus.REJECTED,
           ],
         },
       },
@@ -3332,6 +3704,11 @@ export class ListingsService implements OnModuleInit {
         listingFeeCurrency: sellerPolicy.currency,
         activeListingLimit: sellerPolicy.activeListingLimit,
         pendingListingLimit: sellerPolicy.pendingListingLimit,
+        freeQuotaCategoryIds: sellerPolicy.freeQuotaCategoryIds,
+        activeQuotaCategoryIds: sellerPolicy.activeQuotaCategoryIds,
+        pendingQuotaCategoryIds: sellerPolicy.pendingQuotaCategoryIds,
+        tierName: sellerPolicy.tierName,
+        ruleSources: sellerPolicy.ruleSources,
       };
     }
 
@@ -3455,19 +3832,26 @@ export class ListingsService implements OnModuleInit {
       pendingListingLimit?: number | null;
     },
     ignoreListingId?: string,
+    db: Prisma.TransactionClient = this.prisma,
   ) {
     const [activeCount, pendingCount] = await Promise.all([
-      this.prisma.listing.count({
+      db.listing.count({
         where: {
           sellerId,
           status: ListingStatus.ACTIVE,
+          ...(policy.activeQuotaCategoryIds
+            ? { categoryId: { in: policy.activeQuotaCategoryIds } }
+            : {}),
           ...(ignoreListingId ? { id: { not: ignoreListingId } } : {}),
         },
       }),
-      this.prisma.listing.count({
+      db.listing.count({
         where: {
           sellerId,
           status: ListingStatus.PENDING,
+          ...(policy.pendingQuotaCategoryIds
+            ? { categoryId: { in: policy.pendingQuotaCategoryIds } }
+            : {}),
           ...(ignoreListingId ? { id: { not: ignoreListingId } } : {}),
         },
       }),
@@ -3543,6 +3927,21 @@ export class ListingsService implements OnModuleInit {
           ? {
               ...listing.seller,
               ...summary,
+              sellerProfile: listing.seller.sellerProfile
+                ? {
+                    ...listing.seller.sellerProfile,
+                    badgeAssignments:
+                      listing.seller.sellerProfile.status === 'APPROVED'
+                        ? listing.seller.sellerProfile.badgeAssignments.filter(
+                            (assignment) =>
+                              assignment.badgeType.isActive &&
+                              !assignment.badgeType.isHidden &&
+                              (!assignment.expiresAt ||
+                                assignment.expiresAt > new Date()),
+                          )
+                        : [],
+                  }
+                : listing.seller.sellerProfile,
             }
           : listing.seller,
       };
@@ -3822,32 +4221,20 @@ export class ListingsService implements OnModuleInit {
       return summaries;
     }
 
-    const [aggregateRows, reviewRows] = await Promise.all([
-      this.prisma.sellerRating.groupBy({
-        by: ['sellerId'],
-        where: { sellerId: { in: uniqueSellerIds } },
-        _avg: { stars: true },
-        _count: { _all: true },
-      }),
-      this.prisma.sellerRating.groupBy({
-        by: ['sellerId'],
-        where: {
-          sellerId: { in: uniqueSellerIds },
-          review: { not: null },
-          reviewStatus: SellerReviewStatus.APPROVED,
-        },
-        _count: { _all: true },
-      }),
-    ]);
-    const approvedReviewCounts = new Map(
-      reviewRows.map((row) => [row.sellerId, row._count._all]),
-    );
-
+    const aggregateRows = await this.prisma.sellerRating.groupBy({
+      by: ['sellerId'],
+      where: {
+        sellerId: { in: uniqueSellerIds },
+        reviewStatus: SellerReviewStatus.APPROVED,
+      },
+      _avg: { stars: true },
+      _count: { _all: true, review: true },
+    });
     for (const row of aggregateRows) {
       summaries.set(row.sellerId, {
         averageRating: this.roundRating(row._avg.stars),
         ratingCount: row._count._all,
-        reviewCount: approvedReviewCounts.get(row.sellerId) ?? 0,
+        reviewCount: row._count.review,
       });
     }
 

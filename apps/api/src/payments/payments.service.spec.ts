@@ -1,8 +1,4 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-  NotFoundException,
-} from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import {
   BoostPlacement,
   BoostStatus,
@@ -215,55 +211,15 @@ describe('PaymentsService', () => {
     );
   });
 
-  it('marks a pending boost transaction as succeeded for the purchaser', async () => {
-    await service.completeBoostPaymentForActor(
-      { id: 'seller-1', role: 'USER' },
-      'boost-1',
-      { providerRef: 'dev-payment-1' },
-    );
-
-    expect(prisma.transaction.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: 'transaction-1' },
-        data: expect.objectContaining({
-          status: TransactionStatus.SUCCEEDED,
-          providerRef: 'dev-payment-1',
-        }),
-      }),
-    );
-    expect(prisma.boost.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: 'boost-1' },
-        data: expect.objectContaining({
-          status: BoostStatus.ACTIVE,
-        }),
-      }),
-    );
-    expect(notifications.notifyBoostActivated).toHaveBeenCalledWith(
-      expect.objectContaining({
-        userId: 'seller-1',
-        listingId: 'listing-1',
-        listingTitle: 'Clean phone',
-        transactionId: 'transaction-1',
-        startsAt: expect.any(Date),
-        endsAt: expect.any(Date),
-      }),
-    );
-    expect(notifications.notifyTransactionStatusChanged).toHaveBeenCalledWith(
-      expect.objectContaining({
-        userId: 'seller-1',
-        transactionId: 'transaction-1',
-        listingId: 'listing-1',
-        listingTitle: 'Clean phone',
-        boostId: 'boost-1',
-        type: TransactionType.BOOST_PURCHASE,
-        status: TransactionStatus.SUCCEEDED,
-        amount: transaction.amount,
-        currency: 'AED',
-        provider: 'dev',
-        providerRef: 'dev-payment-1',
-      }),
-    );
+  it('disables client-claimed payment success even for the purchaser', async () => {
+    await expect(
+      service.completeBoostPaymentForActor(
+        { id: 'seller-1', role: 'USER' },
+        'boost-1',
+        {},
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(prisma.transaction.update).not.toHaveBeenCalled();
   });
 
   it('blocks non-purchasers from completing boost payment', async () => {
@@ -293,7 +249,7 @@ describe('PaymentsService', () => {
         'boost-1',
         {},
       ),
-    ).rejects.toBeInstanceOf(BadRequestException);
+    ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('activates a boost from a successful provider webhook', async () => {

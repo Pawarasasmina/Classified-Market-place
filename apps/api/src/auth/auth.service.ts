@@ -27,6 +27,7 @@ import { ResetPasswordDto } from './dto/reset-password.dto';
 import { RevokeSessionDto } from './dto/revoke-session.dto';
 import { VerifyEmailDto } from './dto/verify-email.dto';
 import { VerifyPhoneDto } from './dto/verify-phone.dto';
+import { SessionEventsService } from './session-events.service';
 
 type BcryptModule = {
   hash(data: string, saltOrRounds: string | number): Promise<string>;
@@ -127,6 +128,7 @@ export class AuthService {
     private readonly mailService: MailService,
     private readonly sellerProfilesService: SellerProfilesService,
     private readonly usersIndexer?: UsersIndexer,
+    private readonly sessionEvents?: SessionEventsService,
   ) {}
 
   private async synchronizeUserSearchProjection(user: unknown, action: string) {
@@ -168,12 +170,13 @@ export class AuthService {
     return 'Unknown Elasticsearch error';
   }
 
-  private async signAccessToken(user: AuthUser) {
+  private async signAccessToken(user: AuthUser, sessionId: string) {
     return this.jwtService.signAsync(
       {
         sub: user.id,
         email: user.email,
         role: user.role,
+        sid: sessionId,
       },
       {
         expiresIn: this.configService.get<string>(
@@ -212,11 +215,11 @@ export class AuthService {
     user: AuthUser,
     context: TokenContext = {},
     options: IssueTokenOptions = {},
+    db: Prisma.TransactionClient = this.prisma,
   ) {
-    const accessToken = await this.signAccessToken(user);
     const refreshToken = this.createRefreshTokenValue();
     const expiresAt = this.refreshTokenExpiresAt(options);
-    const existingSessionCount = await this.prisma.refreshToken.count({
+    const existingSessionCount = await db.refreshToken.count({
       where: {
         userId: user.id,
         revokedAt: null,
@@ -226,7 +229,7 @@ export class AuthService {
       },
     });
 
-    await this.prisma.refreshToken.create({
+    const session = await db.refreshToken.create({
       data: {
         tokenHash: this.hashToken(refreshToken),
         userId: user.id,
@@ -238,6 +241,7 @@ export class AuthService {
         lastUsedAt: new Date(),
       },
     });
+    const accessToken = await this.signAccessToken(user, session.id);
 
     return {
       accessToken,
@@ -308,13 +312,6 @@ export class AuthService {
     return new URL(path, baseUrl).toString();
   }
 
-  private shouldReturnDevAuthLinks() {
-    return (
-      this.configService.get<string>('AUTH_LINK_DEV_MODE', 'true') === 'true' &&
-      process.env.NODE_ENV !== 'production'
-    );
-  }
-
   private async createPasswordResetLink(userId: string) {
     const token = this.createPublicTokenValue();
     await this.prisma.passwordResetToken.create({
@@ -375,17 +372,6 @@ export class AuthService {
     });
   }
 
-  private logAuthLinkPreview(
-    label: string,
-    email: string,
-    url: string,
-    emailSent: boolean,
-  ) {
-    if (this.shouldReturnDevAuthLinks() || !emailSent) {
-      console.info(`[AUTH LINK PREVIEW] ${label} link for ${email}: ${url}`);
-    }
-  }
-
   private hashOtpCode(phone: string, otpCode: string) {
     const secret = this.configService.get<string>(
       'OTP_HASH_SECRET',
@@ -442,9 +428,8 @@ export class AuthService {
       );
 
       if (!response.ok) {
-        const details = await response.text();
         throw new InternalServerErrorException(
-          `Failed to send OTP via Twilio: ${details || response.statusText}`,
+          'SMS delivery failed. Please try again later.',
         );
       }
 
@@ -454,14 +439,7 @@ export class AuthService {
       };
     }
 
-    console.info(
-      `[OTP PHASE1 DEV MODE] Verification code ${otpCode} for ${phone}`,
-    );
-
-    return {
-      channel: 'dev' as const,
-      previewCode: otpCode,
-    };
+    throw new InternalServerErrorException('SMS delivery is not configured');
   }
 
   private pickGooglePhoneNumber(
@@ -520,23 +498,31 @@ export class AuthService {
       const configuredClientId =
         this.configService.get<string>('GOOGLE_CLIENT_ID');
 
+      if (!configuredClientId) {
+        throw new InternalServerErrorException(
+          'Google sign-in is not configured',
+        );
+      }
+
       if (
-        configuredClientId &&
-        ((payload.aud && payload.aud !== configuredClientId) ||
-          (payload.azp && payload.azp !== configuredClientId))
+        payload.aud !== configuredClientId ||
+        (payload.azp && payload.azp !== configuredClientId)
       ) {
         throw new UnauthorizedException('Google token audience is not allowed');
       }
 
       if (
-        payload.iss &&
         payload.iss !== 'https://accounts.google.com' &&
         payload.iss !== 'accounts.google.com'
       ) {
         throw new UnauthorizedException('Google token issuer is not allowed');
       }
 
-      if (payload.exp && Number(payload.exp) * 1000 <= Date.now()) {
+      if (
+        !payload.exp ||
+        !Number.isFinite(Number(payload.exp)) ||
+        Number(payload.exp) * 1000 <= Date.now()
+      ) {
         throw new UnauthorizedException('Google token has expired');
       }
 
@@ -560,20 +546,6 @@ export class AuthService {
         avatarUrl: payload.picture,
         phone,
         emailVerified,
-      };
-    }
-
-    const devMode =
-      this.configService.get<string>('GOOGLE_AUTH_DEV_MODE', 'false') ===
-      'true';
-
-    if (devMode && dto.email) {
-      return {
-        googleId: dto.googleId ?? `dev-google:${normalizeEmail(dto.email)}`,
-        email: normalizeEmail(dto.email),
-        displayName: dto.displayName ?? dto.email.split('@')[0],
-        avatarUrl: dto.avatarUrl,
-        emailVerified: true,
       };
     }
 
@@ -636,12 +608,6 @@ export class AuthService {
       email,
       emailVerificationPreviewUrl,
     );
-    this.logAuthLinkPreview(
-      'Email verification',
-      email,
-      emailVerificationPreviewUrl,
-      emailSent,
-    );
     await this.auditAuthEvent('register_success', context, {
       userId: user.id,
       email,
@@ -652,14 +618,10 @@ export class AuthService {
     });
 
     return {
-      message: emailSent
-        ? 'Account created. Check your email to verify your account.'
-        : 'Account created. Use the dev verification link to verify your account.',
+      ...this.verificationEmailDelivery(emailSent),
       email,
       user: sanitizeUser(user),
-      emailVerificationPreviewUrl: this.shouldReturnDevAuthLinks()
-        ? emailVerificationPreviewUrl
-        : null,
+      emailVerificationPreviewUrl: null,
     };
   }
 
@@ -865,7 +827,7 @@ export class AuthService {
     if (
       !storedToken ||
       storedToken.revokedAt ||
-      storedToken.expiresAt.getTime() < Date.now() ||
+      storedToken.expiresAt.getTime() <= Date.now() ||
       storedToken.user.deactivatedAt
     ) {
       throw new UnauthorizedException('Refresh token is invalid or expired');
@@ -885,28 +847,51 @@ export class AuthService {
       throw new UnauthorizedException('Verify your email before signing in');
     }
 
-    await this.prisma.refreshToken.update({
-      where: { id: storedToken.id },
-      data: { revokedAt: new Date(), revokedReason: 'rotated' },
-    });
-    const tokens = await this.issueTokens(storedToken.user, context, {
+    const refreshToken = this.createRefreshTokenValue();
+    const expiresAt = this.refreshTokenExpiresAt({
       rememberMe: storedToken.rememberMe,
     });
-
-    const refreshedUser = await this.prisma.user.update({
-      where: { id: storedToken.userId },
-      data: {
-        failedLoginAttempts: 0,
-        lastLoginAt: new Date(),
-        lockedUntil: null,
-      },
+    const tokens = await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.refreshToken.updateMany({
+        where: {
+          id: storedToken.id,
+          tokenHash,
+          revokedAt: null,
+          expiresAt: { gt: new Date() },
+          user: { deactivatedAt: null },
+        },
+        data: {
+          tokenHash: this.hashToken(refreshToken),
+          expiresAt,
+          lastUsedAt: new Date(),
+          userAgent: context.userAgent,
+          ipAddress: context.ipAddress,
+        },
+      });
+      if (claimed.count !== 1) {
+        throw new UnauthorizedException('Refresh token is invalid or expired');
+      }
+      const refreshedUser = await tx.user.update({
+        where: { id: storedToken.userId, deactivatedAt: null },
+        data: {
+          failedLoginAttempts: 0,
+          lastLoginAt: new Date(),
+          lockedUntil: null,
+        },
+      });
+      return {
+        accessToken: await this.signAccessToken(
+          storedToken.user,
+          storedToken.id,
+        ),
+        refreshToken,
+        refreshTokenExpiresAt: expiresAt,
+        newDevice: false,
+        user: sanitizeUser(refreshedUser),
+      };
     });
-    await this.synchronizeUserSearchProjection(refreshedUser, 'token refresh');
-
-    return {
-      ...tokens,
-      user: sanitizeUser(storedToken.user),
-    };
+    await this.synchronizeUserSearchProjection(tokens.user, 'token refresh');
+    return tokens;
   }
 
   async logout(refreshTokenDto: RefreshTokenDto, context: TokenContext = {}) {
@@ -916,7 +901,9 @@ export class AuthService {
 
     await this.prisma.refreshToken.updateMany({
       where: {
-        tokenHash: this.hashToken(refreshTokenDto.refreshToken),
+        ...(storedToken
+          ? { id: storedToken.id }
+          : { tokenHash: this.hashToken(refreshTokenDto.refreshToken) }),
         revokedAt: null,
       },
       data: {
@@ -926,6 +913,10 @@ export class AuthService {
     });
 
     if (storedToken) {
+      this.sessionEvents?.revoke({
+        userId: storedToken.userId,
+        sessionId: storedToken.id,
+      });
       await this.auditAuthEvent('logout', context, {
         userId: storedToken.userId,
       });
@@ -954,12 +945,6 @@ export class AuthService {
         email,
         resetPreviewUrl,
       );
-      this.logAuthLinkPreview(
-        'Password reset',
-        email,
-        resetPreviewUrl,
-        emailSent,
-      );
       await this.auditAuthEvent('password_reset_requested', context, {
         userId: user.id,
         email,
@@ -974,7 +959,7 @@ export class AuthService {
     return {
       message:
         'If an account exists for that email, password reset instructions are available.',
-      resetPreviewUrl: this.shouldReturnDevAuthLinks() ? resetPreviewUrl : null,
+      resetPreviewUrl: null,
     };
   }
 
@@ -996,7 +981,7 @@ export class AuthService {
     if (
       !token ||
       token.consumedAt ||
-      token.expiresAt.getTime() < Date.now() ||
+      token.expiresAt.getTime() <= Date.now() ||
       token.user.deactivatedAt
     ) {
       throw new BadRequestException(
@@ -1004,24 +989,40 @@ export class AuthService {
       );
     }
 
-    await this.prisma.$transaction([
-      this.prisma.user.update({
-        where: { id: token.userId },
+    const passwordHash = await bcryptLib.hash(resetPasswordDto.password, 10);
+    await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.passwordResetToken.updateMany({
+        where: {
+          id: token.id,
+          consumedAt: null,
+          expiresAt: { gt: new Date() },
+          user: { deactivatedAt: null },
+        },
+        data: { consumedAt: new Date() },
+      });
+      if (claimed.count !== 1) {
+        throw new BadRequestException(
+          'Password reset link is invalid or expired',
+        );
+      }
+      await tx.user.update({
+        where: { id: token.userId, deactivatedAt: null },
         data: {
-          passwordHash: await bcryptLib.hash(resetPasswordDto.password, 10),
+          passwordHash,
           failedLoginAttempts: 0,
           lockedUntil: null,
         },
-      }),
-      this.prisma.passwordResetToken.update({
-        where: { id: token.id },
-        data: { consumedAt: new Date() },
-      }),
-      this.prisma.refreshToken.updateMany({
+      });
+      await tx.refreshToken.updateMany({
         where: { userId: token.userId, revokedAt: null },
         data: { revokedAt: new Date(), revokedReason: 'password_reset' },
-      }),
-    ]);
+      });
+      await tx.passwordResetToken.updateMany({
+        where: { userId: token.userId, consumedAt: null },
+        data: { consumedAt: new Date() },
+      });
+    });
+    this.sessionEvents?.revoke({ userId: token.userId });
     await this.auditAuthEvent('password_reset_completed', context, {
       userId: token.userId,
       email: token.user.email,
@@ -1110,12 +1111,6 @@ export class AuthService {
       email,
       emailVerificationPreviewUrl,
     );
-    this.logAuthLinkPreview(
-      'Email verification',
-      email,
-      emailVerificationPreviewUrl,
-      emailSent,
-    );
     await this.auditAuthEvent(auditEvent, context, {
       userId,
       email,
@@ -1123,12 +1118,43 @@ export class AuthService {
     });
 
     return {
-      message: emailSent
-        ? 'Verification email sent.'
-        : 'Verification link is ready. Configure SMTP keys to send it by email.',
-      emailVerificationPreviewUrl: this.shouldReturnDevAuthLinks()
-        ? emailVerificationPreviewUrl
-        : null,
+      ...this.verificationEmailDelivery(emailSent),
+      emailVerificationPreviewUrl: null,
+    };
+  }
+
+  private verificationEmailDelivery(emailSent: boolean) {
+    if (!emailSent)
+      return {
+        emailDelivery: 'failed' as const,
+        message:
+          'Verification email could not be delivered. Please try again later or contact support.',
+      };
+    const host = (
+      this.configService.get<string>('MAIL_HOST') ??
+      this.configService.get<string>('SMTP_HOST') ??
+      ''
+    )
+      .trim()
+      .toLowerCase();
+    const provider = this.configService
+      .get<string>('MAIL_PROVIDER')
+      ?.trim()
+      .toLowerCase();
+    const usesResend =
+      provider === 'resend' ||
+      (!provider &&
+        Boolean(this.configService.get<string>('RESEND_API_KEY')?.trim()));
+    if (!usesResend && host === 'sandbox.smtp.mailtrap.io')
+      return {
+        emailDelivery: 'sandbox' as const,
+        message:
+          'Verification email accepted by Mailtrap Email Sandbox. Open your Mailtrap test inbox to find the verification link; it will not arrive in your personal inbox.',
+      };
+    return {
+      emailDelivery: 'accepted' as const,
+      message:
+        'Verification email accepted by the mail service. Check your inbox and spam folder.',
     };
   }
 
@@ -1145,7 +1171,7 @@ export class AuthService {
     if (
       !token ||
       token.consumedAt ||
-      token.expiresAt.getTime() < Date.now() ||
+      token.expiresAt.getTime() <= Date.now() ||
       token.user.deactivatedAt
     ) {
       throw new BadRequestException(
@@ -1153,16 +1179,26 @@ export class AuthService {
       );
     }
 
-    const [verifiedUser] = await this.prisma.$transaction([
-      this.prisma.user.update({
-        where: { id: token.userId },
-        data: { emailVerified: true, lastLoginAt: new Date() },
-      }),
-      this.prisma.emailVerificationToken.update({
-        where: { id: token.id },
+    const verifiedUser = await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.emailVerificationToken.updateMany({
+        where: {
+          id: token.id,
+          consumedAt: null,
+          expiresAt: { gt: new Date() },
+          user: { deactivatedAt: null },
+        },
         data: { consumedAt: new Date() },
-      }),
-    ]);
+      });
+      if (claimed.count !== 1) {
+        throw new BadRequestException(
+          'Email verification link is invalid or expired',
+        );
+      }
+      return tx.user.update({
+        where: { id: token.userId, deactivatedAt: null },
+        data: { emailVerified: true, lastLoginAt: new Date() },
+      });
+    });
     const tokens = await this.issueTokens(verifiedUser, context);
     await this.synchronizeUserSearchProjection(
       verifiedUser,
@@ -1208,7 +1244,7 @@ export class AuthService {
     revokeSessionDto: RevokeSessionDto,
     context: TokenContext = {},
   ) {
-    await this.prisma.refreshToken.updateMany({
+    const revoked = await this.prisma.refreshToken.updateMany({
       where: {
         id: revokeSessionDto.sessionId,
         userId,
@@ -1216,6 +1252,12 @@ export class AuthService {
       },
       data: { revokedAt: new Date(), revokedReason: 'manual_revoke' },
     });
+    if (revoked.count > 0) {
+      this.sessionEvents?.revoke({
+        userId,
+        sessionId: revokeSessionDto.sessionId,
+      });
+    }
     await this.auditAuthEvent('session_revoked', context, {
       userId,
       metadata: { sessionId: revokeSessionDto.sessionId },
@@ -1232,6 +1274,7 @@ export class AuthService {
       },
       data: { revokedAt: new Date(), revokedReason: 'logout_all' },
     });
+    this.sessionEvents?.revoke({ userId });
     await this.auditAuthEvent('logout_all', context, { userId });
 
     return { message: 'Logged out from all devices.' };
@@ -1249,6 +1292,10 @@ export class AuthService {
     );
     const expiresAt = new Date(Date.now() + this.otpExpiryMinutes * 60 * 1000);
     const otpCode = this.generateOtpCode();
+    const delivery = await this.deliverOtpCode(
+      requestPhoneOtpDto.phone,
+      otpCode,
+    );
 
     await this.prisma.phoneOtpChallenge.updateMany({
       where: {
@@ -1283,16 +1330,8 @@ export class AuthService {
       'phone verification request',
     );
 
-    const delivery = await this.deliverOtpCode(
-      requestPhoneOtpDto.phone,
-      otpCode,
-    );
-
     return {
-      message:
-        delivery.channel === 'sms'
-          ? `OTP sent to ${requestPhoneOtpDto.phone}`
-          : `Phase 1 dev mode: OTP for ${requestPhoneOtpDto.phone} is ${delivery.previewCode}`,
+      message: 'Verification code sent by SMS.',
       channel: delivery.channel,
       expiresAt,
     };
@@ -1315,7 +1354,7 @@ export class AuthService {
       throw new BadRequestException('Request an OTP code first');
     }
 
-    if (challenge.expiresAt.getTime() < Date.now()) {
+    if (challenge.expiresAt.getTime() <= Date.now()) {
       throw new BadRequestException('OTP code has expired. Request a new one');
     }
 
