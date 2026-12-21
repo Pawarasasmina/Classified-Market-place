@@ -252,6 +252,9 @@ function SearchResultCardModern({
 }) {
   const media = getListingMedia(listing);
   const href = previewHref(`/listings/${listing.id}`, customerPreview);
+  const features = listing.featureBullets.filter(
+    (feature) => feature !== listing.status && feature !== listing.location,
+  );
   const thumbnails = listing.imageUrls.slice(0, 3);
   const extraImages = Math.max(listing.imageUrls.length - 3, 0);
   const resolvedLocation = useResolvedLocationLabel({
@@ -275,11 +278,6 @@ function SearchResultCardModern({
               className="absolute inset-0"
               style={{ background: media.overlay }}
             />
-            <div className="absolute left-3 top-3 flex gap-2">
-              <span className="rounded-md bg-[var(--brand)] px-2.5 py-1 text-[0.62rem] font-black uppercase tracking-[0.12em] text-white">
-                Export Only
-              </span>
-            </div>
             <div className="absolute right-3 top-3 flex gap-2">
               <span className="rounded-full bg-white/92 p-1.5 text-[0.9rem] text-[var(--foreground)]">
                 ↗
@@ -322,16 +320,14 @@ function SearchResultCardModern({
                 </p>
                 {listing.isBoosted ? (
                   <span className="rounded-md bg-emerald-700 px-2.5 py-1 text-[0.62rem] font-black uppercase tracking-[0.12em] text-white">
-                    Car of the week
+                    {listing.boostLabel ?? "Promoted"}
                   </span>
                 ) : null}
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-2 text-[1.02rem] text-[var(--foreground)]">
                 <span>{listing.subcategory}</span>
                 <DotDivider />
-                <span>{listing.featureBullets[0] ?? listing.condition}</span>
-                <DotDivider />
-                <span>{listing.condition}</span>
+                <span>{listing.status}</span>
               </div>
             </div>
           </div>
@@ -343,24 +339,18 @@ function SearchResultCardModern({
             {listing.title}
           </Link>
 
-          <div className="flex flex-wrap gap-x-4 gap-y-2 text-sm text-[var(--foreground)]">
-            <span className="inline-flex items-center gap-1.5">
-              <span>◫</span>
-              {listing.featureBullets[1] ?? "2026"}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span>◌</span>
-              {listing.featureBullets[2] ?? "0 km"}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span>⌁</span>
-              {listing.featureBullets[3] ?? "Left Hand"}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span>◍</span>
-              GCC Specs
-            </span>
-          </div>
+          {features.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {features.map((feature) => (
+                <span
+                  key={feature}
+                  className="rounded-full border border-[var(--line)] bg-[var(--surface-strong)] px-3 py-1.5 text-xs font-semibold"
+                >
+                  {feature}
+                </span>
+              ))}
+            </div>
+          )}
 
           <p className="inline-flex items-center gap-1.5 text-[1rem] text-[var(--foreground)]">
             <span>⌖</span>
@@ -831,7 +821,7 @@ export function SearchPageClient({
         </div>
 
         <div className="overflow-hidden rounded-[1.1rem] border border-[var(--line)] bg-[var(--surface)] shadow-[0_12px_28px_rgba(15,23,42,0.08)]">
-          <div className="grid lg:grid-cols-[1fr_1.6fr_1fr_0.95fr_0.95fr_1.2fr]">
+          <div className="grid lg:grid-cols-[1fr_1.6fr_1fr_0.95fr_1.2fr]">
             <div className="grid gap-1 border-b border-[var(--line)] px-5 py-3 lg:border-b-0 lg:border-r">
               <span className="text-[0.74rem] font-black text-[var(--foreground)]">
                 Location
@@ -885,28 +875,6 @@ export function SearchPageClient({
                 className="h-auto cursor-pointer border-0 bg-transparent px-0 py-0 text-[1.02rem] text-[var(--foreground)] shadow-none outline-none placeholder:text-[var(--muted)]"
                 onClick={() => setDrawerOpen(true)}
               />
-            </label>
-
-            <label className="grid gap-1 border-b border-[var(--line)] px-5 py-3 lg:border-b-0 lg:border-r">
-              <span className="text-[0.74rem] font-black text-[var(--foreground)]">
-                Subcategory
-              </span>
-              <select
-                value={
-                  subcategoryNodes.some((item) => item.slug === draft.category)
-                    ? draft.category
-                    : ""
-                }
-                onChange={handleSubcategoryChange}
-                className="h-auto border-0 bg-transparent px-0 py-0 text-[1.02rem] text-[var(--foreground)] outline-none"
-              >
-                <option value="">{activeMainCategory?.name ?? "All"} overview</option>
-                {subcategoryNodes.map((category) => (
-                  <option key={category.slug} value={category.slug}>
-                    {category.name}
-                  </option>
-                ))}
-              </select>
             </label>
 
             <div className="grid gap-1 border-b border-[var(--line)] px-5 py-3 md:border-r lg:border-b-0">

@@ -15,7 +15,11 @@ import { PaymentsService } from './payments.service';
 
 describe('PaymentsService', () => {
   let prisma: {
+    $executeRaw: jest.Mock;
+    listing: { update: jest.Mock };
     boost: {
+      updateMany: jest.Mock;
+      findMany: jest.Mock;
       findFirst: jest.Mock;
       findUnique: jest.Mock;
       update: jest.Mock;
@@ -81,7 +85,11 @@ describe('PaymentsService', () => {
 
   beforeEach(() => {
     prisma = {
+      $executeRaw: jest.fn(),
+      listing: { update: jest.fn() },
       boost: {
+        findMany: jest.fn().mockResolvedValue([]),
+        updateMany: jest.fn(),
         findFirst: jest.fn().mockResolvedValue(boost),
         findUnique: jest.fn().mockResolvedValue(boost),
         update: jest.fn().mockImplementation(({ data }) => ({
@@ -359,7 +367,7 @@ describe('PaymentsService', () => {
 
     expect(prisma.transaction.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'transaction-1' },
+        where: { id: 'transaction-1', status: 'PENDING' },
         data: expect.objectContaining({
           status: TransactionStatus.SUCCEEDED,
           providerRef: 'dev-payment-1',
@@ -559,7 +567,7 @@ describe('PaymentsService', () => {
 
     expect(prisma.transaction.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'transaction-1' },
+        where: { id: 'transaction-1', status: 'PENDING' },
         data: expect.objectContaining({
           status: TransactionStatus.FAILED,
           metadata: expect.objectContaining({
@@ -605,7 +613,7 @@ describe('PaymentsService', () => {
 
     expect(prisma.transaction.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'transaction-1' },
+        where: { id: 'transaction-1', status: 'SUCCEEDED' },
         data: expect.objectContaining({
           status: TransactionStatus.REFUNDED,
           metadata: expect.objectContaining({

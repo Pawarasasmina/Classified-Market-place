@@ -385,6 +385,7 @@ export type ApiTransactionType =
 export type ApiBoost = {
   id: string;
   listingId?: string;
+  package?: { name: string; durationDays: number } | null;
   placement: ApiBoostPlacement;
   status: ApiBoostStatus;
   startsAt: string;
@@ -1024,6 +1025,8 @@ export type ApiBoostRevenueReport = {
     revenue: number;
     pendingRevenue: number;
     refundedRevenue: number;
+    ledgerDebits: number;
+    ledgerDifference: number;
     walletRevenue: number;
     gatewayRevenue: number;
     averageOrderValue: number;

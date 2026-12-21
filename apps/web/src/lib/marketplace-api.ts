@@ -161,6 +161,7 @@ type WalletPaymentsReportQuery = {
 };
 
 type BoostRevenueReportQuery = {
+  currency?: string;
   days?: number;
   from?: string;
   to?: string;
@@ -187,6 +188,7 @@ export type AdminReportEmailType =
   | "seller-approvals";
 
 export type AdminReportEmailFilters = {
+  currency?: string;
   days?: number;
   from?: string;
   to?: string;
@@ -360,6 +362,9 @@ type ApiAdminBooking = {
 };
 
 type CreateBoostPayload = {
+  requestId?: string;
+  expectedPrice?: number;
+  expectedCurrency?: string;
   packageId?: string;
   placement?: ApiBoostPlacement;
   paymentMethod?: "GATEWAY" | "WALLET";
@@ -1043,6 +1048,43 @@ export async function fetchAdminBoostPackages(accessToken: string) {
   });
 }
 
+export async function fetchBoostHistory(accessToken: string, admin = false) {
+  const history = await apiRequest<ApiBoost[]>(admin ? "/admin/boosts" : "/boosts/me", {
+    accessToken,
+  });
+  return { history, now: Date.now() };
+}
+export function fetchSlotRules(accessToken: string) {
+  return apiRequest<{ defaultSlots: number; limits: Record<string, number> }>(
+    "/admin/boost-slots",
+    { accessToken },
+  );
+}
+export function updateBoostSlots(
+  accessToken: string,
+  id: string,
+  slots: number,
+) {
+  return apiRequest("/admin/boost-slots/" + encodeURIComponent(id), {
+    method: "PATCH",
+    accessToken,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ slots }),
+  });
+}
+export function endBoost(accessToken: string, id: string) {
+  return apiRequest("/admin/boosts/" + encodeURIComponent(id) + "/expire", {
+    method: "POST",
+    accessToken,
+  });
+}
+export function failDevBoost(accessToken: string, id: string) {
+  return apiRequest("/boosts/" + encodeURIComponent(id) + "/payment/dev-fail", {
+    method: "POST",
+    accessToken,
+  });
+}
+
 export async function fetchAdminActiveBoostedListings(accessToken: string) {
   return apiRequest<ApiBoost[]>("/admin/boosted-listings/active", {
     accessToken,
@@ -1575,6 +1617,7 @@ export async function fetchBoostRevenueReport(
   return apiRequest<ApiBoostRevenueReport>("/admin/reports/boost-revenue", {
     accessToken,
     searchParams: {
+      currency: query.currency,
       days: query.days,
       from: query.from,
       to: query.to,

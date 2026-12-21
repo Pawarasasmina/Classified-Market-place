@@ -37,7 +37,12 @@ type CompleteBoostPaymentInput = {
   durationDays?: number;
 };
 
-const defaultBoostDurationDays = 7;
+import {
+  indexBoosts,
+  lockBoosts,
+  paidWindow,
+  syncBoosts,
+} from '../boosts/boost-scheduling';
 
 const boostInclude = {
   listing: {
@@ -72,26 +77,6 @@ const boostInclude = {
 
 function isAdminRole(role: string) {
   return role.toUpperCase() === 'ADMIN';
-}
-
-function addDays(date: Date, days: number) {
-  const next = new Date(date);
-  next.setUTCDate(next.getUTCDate() + days);
-  return next;
-}
-
-function parseDateInput(value: string | undefined, fallback: Date) {
-  if (!value) {
-    return fallback;
-  }
-
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) {
-    throw new BadRequestException('Boost dates must be valid ISO timestamps');
-  }
-
-  return date;
 }
 
 function mergeMetadata(
@@ -310,6 +295,7 @@ export class PaymentsService {
             title: true,
             status: true,
             sellerId: true,
+            categoryId: true,
           },
         },
       },
@@ -331,6 +317,16 @@ export class PaymentsService {
       );
     }
 
+    if (
+      this.providerName !== 'dev' ||
+      process.env.NODE_ENV === 'production' ||
+      boost.transaction.provider !== 'dev' ||
+      !boost.transaction.providerRef ||
+      (input.providerRef && input.providerRef !== boost.transaction.providerRef)
+    )
+      throw new BadRequestException(
+        'A verified payment confirmation is required',
+      );
     return this.activateBoostPayment(boost, boost.transaction, input);
   }
 
@@ -351,6 +347,7 @@ export class PaymentsService {
             title: true,
             status: true,
             sellerId: true,
+            categoryId: true,
           },
         },
       },
@@ -454,6 +451,7 @@ export class PaymentsService {
             title: true,
             status: true,
             sellerId: true,
+            categoryId: true,
           },
         },
       },
@@ -474,6 +472,7 @@ export class PaymentsService {
       });
     }
 
+    this.assertBoostConfirmation(transaction, event);
     const boost = await this.prisma.boost.findFirst({
       where: { transactionId: transaction.id },
       include: {
@@ -484,6 +483,7 @@ export class PaymentsService {
             title: true,
             status: true,
             sellerId: true,
+            categoryId: true,
           },
         },
       },
@@ -508,6 +508,22 @@ export class PaymentsService {
     });
   }
 
+  private assertBoostConfirmation(
+    transaction: Transaction,
+    event: PaymentWebhookEvent,
+  ) {
+    if (transaction.type !== 'BOOST_PURCHASE')
+      throw new BadRequestException('Invalid purchase');
+    if (
+      this.providerName === 'dev' &&
+      process.env.NODE_ENV !== 'production' &&
+      transaction.provider === 'dev' &&
+      transaction.providerRef
+    )
+      return;
+    this.assertListingConfirmation(transaction, event);
+  }
+
   private async markTransactionTerminal(event: PaymentWebhookEvent) {
     const transaction = await this.prisma.transaction.findFirst({
       where: {
@@ -523,6 +539,8 @@ export class PaymentsService {
     if (transaction.type === TransactionType.LISTING_FEE) {
       this.assertListingConfirmation(transaction, event);
     }
+    if (transaction.type === 'BOOST_PURCHASE')
+      this.assertBoostConfirmation(transaction, event);
     const status = this.getTerminalTransactionStatus(event);
 
     if (transaction.status === status) {
@@ -533,6 +551,33 @@ export class PaymentsService {
       return { transaction, changed: false };
     }
 
+    if (transaction.type === 'BOOST_PURCHASE') {
+      const updated = await this.prisma.$transaction(async (tx) => {
+        await lockBoosts(tx);
+        const row = await tx.transaction.update({
+          where: { id: transaction.id, status: transaction.status },
+          data: {
+            status,
+            metadata: mergeMetadata(transaction.metadata, {
+              terminalPaymentStatus: event.status,
+              terminalAt: new Date().toISOString(),
+            }),
+          },
+        });
+        await tx.boost.updateMany({
+          where: {
+            transactionId: row.id,
+            status: { in: ['ACTIVE', 'SCHEDULED'] },
+          },
+          data: { status: 'CANCELLED' },
+        });
+        if (row.listingId) await syncBoosts(tx, [row.listingId], new Date());
+        return row;
+      });
+      if (updated.listingId)
+        await indexBoosts(this.listingsIndexer, [updated.listingId]);
+      return { transaction: updated, changed: true };
+    }
     const updatedTransaction = await this.prisma.transaction.update({
       where: {
         id: transaction.id,
@@ -587,6 +632,7 @@ export class PaymentsService {
       startsAt: Date;
       endsAt: Date;
       listing: {
+        categoryId: string;
         id: string;
         title: string;
         status: ListingStatus;
@@ -618,79 +664,78 @@ export class PaymentsService {
     }
 
     const now = new Date();
-    const originalDurationMs = Math.max(
-      boost.endsAt.getTime() - boost.startsAt.getTime(),
-      defaultBoostDurationDays * 24 * 60 * 60 * 1000,
-    );
-    const startsAt = parseDateInput(input.startsAt, now);
-    const endsAt = parseDateInput(
-      input.endsAt,
-      input.durationDays
-        ? addDays(startsAt, input.durationDays)
-        : new Date(startsAt.getTime() + originalDurationMs),
-    );
-
-    if (endsAt.getTime() <= startsAt.getTime()) {
-      throw new BadRequestException(
-        'Boost end time must be after the start time',
-      );
-    }
-
-    if (endsAt.getTime() <= now.getTime()) {
-      throw new BadRequestException('Boost end time must be in the future');
-    }
-
+    if (input.startsAt || input.endsAt || input.durationDays)
+      throw new BadRequestException('Payment cannot override package dates');
     const updatedBoost = await this.prisma.$transaction(async (tx) => {
+      await lockBoosts(tx);
+      const current = await tx.boost.findUnique({
+        where: { id: boost.id },
+        include: { listing: true, transaction: true },
+      });
+      if (
+        !current ||
+        current.status !== 'SCHEDULED' ||
+        current.listing.status !== 'ACTIVE' ||
+        current.transaction?.status !== 'PENDING' ||
+        !current.transaction.providerRef ||
+        current.transaction.providerRef !== transaction.providerRef
+      )
+        throw new BadRequestException('Boost payment is no longer available');
+      const window = await paidWindow(
+        tx,
+        current.listing.categoryId,
+        boost.placement,
+        boost.startsAt,
+        boost.endsAt,
+        new Date(),
+      );
       await tx.transaction.update({
-        where: { id: transaction.id },
+        where: { id: transaction.id, status: 'PENDING' },
         data: {
-          status: TransactionStatus.SUCCEEDED,
-          providerRef: input.providerRef ?? transaction.providerRef,
+          status: 'SUCCEEDED',
+          providerRef: transaction.providerRef,
           metadata: mergeMetadata(transaction.metadata, {
             paidAt: now.toISOString(),
-            activatedStartsAt: startsAt.toISOString(),
-            activatedEndsAt: endsAt.toISOString(),
           }),
         },
       });
-
-      return tx.boost.update({
+      const result = await tx.boost.update({
         where: { id: boost.id },
-        data: {
-          status: BoostStatus.ACTIVE,
-          startsAt,
-          endsAt,
-        },
+        data: window,
         include: boostInclude,
       });
+      if (window.status === 'ACTIVE')
+        await syncBoosts(tx, [boost.listing.id], window.startsAt);
+      return result;
     });
-
-    try {
-      await this.notifications?.notifyBoostActivated({
-        userId: transaction.userId,
-        boostId: boost.id,
-        listingId: boost.listing.id,
-        listingTitle: boost.listing.title,
-        transactionId: transaction.id,
-        placement: boost.placement,
-        amount: transaction.amount,
-        currency: transaction.currency,
-        provider: transaction.provider,
-        providerRef: input.providerRef ?? transaction.providerRef,
-        startsAt,
-        endsAt,
-      });
-    } catch {
-      this.logger.warn(
-        `Could not persist boost activation notification for ${boost.id}`,
-      );
+    if (updatedBoost.status === 'ACTIVE') {
+      await indexBoosts(this.listingsIndexer, [boost.listing.id]);
+      const { startsAt, endsAt } = updatedBoost;
+      try {
+        await this.notifications?.notifyBoostActivated({
+          userId: transaction.userId,
+          boostId: boost.id,
+          listingId: boost.listing.id,
+          listingTitle: boost.listing.title,
+          transactionId: transaction.id,
+          placement: boost.placement,
+          amount: transaction.amount,
+          currency: transaction.currency,
+          provider: transaction.provider,
+          providerRef: input.providerRef ?? transaction.providerRef,
+          startsAt,
+          endsAt,
+        });
+      } catch {
+        this.logger.warn(
+          `Could not persist boost activation notification for ${boost.id}`,
+        );
+      }
     }
-
     await this.notifyTransactionStatusChanged({
       ...transaction,
       status: TransactionStatus.SUCCEEDED,
     });
-
     return updatedBoost;
   }
 

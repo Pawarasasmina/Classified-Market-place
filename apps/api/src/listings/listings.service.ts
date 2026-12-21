@@ -150,6 +150,10 @@ const listingInclude = {
   boosts: {
     where: {
       status: BoostStatus.ACTIVE,
+      transaction: {
+        status: TransactionStatus.SUCCEEDED,
+        type: TransactionType.BOOST_PURCHASE,
+      },
     },
     orderBy: [{ startsAt: 'desc' as const }],
   },
@@ -172,6 +176,10 @@ const listingListInclude = {
   boosts: {
     where: {
       status: BoostStatus.ACTIVE,
+      transaction: {
+        status: TransactionStatus.SUCCEEDED,
+        type: TransactionType.BOOST_PURCHASE,
+      },
     },
     orderBy: [{ startsAt: 'desc' as const }],
   },
@@ -296,12 +304,12 @@ const searchBoostPlacementPriority = [
 ];
 
 const categoryBoostPlacementPriority = [
+  BoostPlacement.CATEGORY_TOP,
   BoostPlacement.CATEGORY_PRIORITY,
   BoostPlacement.TOP_LISTING,
   BoostPlacement.HIGHLIGHTED_LISTING,
   BoostPlacement.TIME_BASED_BOOST,
   BoostPlacement.HOMEPAGE_PROMOTION,
-  BoostPlacement.CATEGORY_TOP,
   BoostPlacement.SEARCH_TOP,
   BoostPlacement.FEATURED,
 ];
@@ -696,6 +704,10 @@ function buildActiveBoostWhere(
   return {
     some: {
       status: BoostStatus.ACTIVE,
+      transaction: {
+        status: TransactionStatus.SUCCEEDED,
+        type: TransactionType.BOOST_PURCHASE,
+      },
       startsAt: { lte: now },
       endsAt: { gt: now },
       ...(placement ? { placement } : {}),
@@ -2616,6 +2628,10 @@ export class ListingsService implements OnModuleInit {
         boosts: {
           where: {
             status: BoostStatus.ACTIVE,
+            transaction: {
+              status: TransactionStatus.SUCCEEDED,
+              type: TransactionType.BOOST_PURCHASE,
+            },
             startsAt: { lte: now },
             endsAt: { gt: now },
           },

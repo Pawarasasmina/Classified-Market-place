@@ -5,6 +5,8 @@ import {
   IsIn,
   IsISO8601,
   IsInt,
+  IsNumber,
+  IsString,
   IsOptional,
   IsUUID,
   Max,
@@ -12,6 +14,19 @@ import {
 } from 'class-validator';
 
 export class CreateBoostDto {
+  @IsOptional()
+  @IsUUID('4')
+  requestId?: string;
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  expectedPrice?: number;
+
+  @IsOptional()
+  @IsString()
+  expectedCurrency?: string;
+
   @IsOptional()
   @IsUUID()
   packageId?: string;

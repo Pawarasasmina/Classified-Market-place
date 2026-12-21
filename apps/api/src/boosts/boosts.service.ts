@@ -14,6 +14,18 @@ import {
   TransactionStatus,
   TransactionType,
 } from '@prisma/client';
+import { ListingsIndexer } from '../search/indexers/listings.indexer';
+import { BoostExpirationService } from './boost-expiration.service';
+import {
+  indexBoosts,
+  lockBoosts,
+  paidBoost,
+  paidWindow,
+  reserveListing,
+  slotKey,
+  syncBoosts,
+  defaultSlots,
+} from './boost-scheduling';
 import { PaymentsService } from '../payments/payments.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -50,11 +62,9 @@ type BoostableListing = {
   };
 };
 
-const defaultBoostDurationDays = 7;
 const defaultBoostPrice = new Prisma.Decimal(25);
 const defaultBoostCurrency = 'AED';
 const defaultBoostPlacement = BoostPlacement.HIGHLIGHTED_LISTING;
-const mutableBoostStatuses = [BoostStatus.SCHEDULED, BoostStatus.ACTIVE];
 const activeBoostStatuses = [BoostStatus.ACTIVE];
 
 const defaultBoostPackages = [
@@ -265,6 +275,8 @@ export class BoostsService implements OnModuleInit {
     private readonly paymentsService: PaymentsService,
     private readonly notifications?: NotificationsService,
     private readonly sellerProfilesService?: SellerProfilesService,
+    private readonly expiration?: BoostExpirationService,
+    private readonly indexer?: ListingsIndexer,
   ) {}
 
   async onModuleInit() {
@@ -302,54 +314,48 @@ export class BoostsService implements OnModuleInit {
       listing,
       createBoostDto,
     );
+    if (
+      (createBoostDto.expectedPrice != null &&
+        !boostPackage.price.equals(createBoostDto.expectedPrice)) ||
+      (createBoostDto.expectedCurrency != null &&
+        boostPackage.currency !== createBoostDto.expectedCurrency)
+    ) {
+      throw new BadRequestException('Price changed. Review the package again.');
+    }
     const placement = boostPackage.placement;
-    const startsAt = parseDateInput(createBoostDto.startsAt, now);
-    const durationDays = boostPackage.durationDays;
-    const endsAt = parseDateInput(
-      createBoostDto.endsAt,
-      addDays(startsAt, durationDays),
+    if (createBoostDto.endsAt)
+      throw new BadRequestException('Package end time is set by the server');
+    const startsAt = new Date(
+      Math.max(
+        now.getTime(),
+        parseDateInput(createBoostDto.startsAt, now).getTime(),
+      ),
     );
-
-    if (endsAt.getTime() <= startsAt.getTime()) {
-      throw new BadRequestException(
-        'Boost end time must be after the start time',
-      );
-    }
-
-    if (endsAt.getTime() <= now.getTime()) {
-      throw new BadRequestException('Boost end time must be in the future');
-    }
-
-    await this.refreshExpiredBoosts({ listingId });
-
-    const overlappingBoost = await this.prisma.boost.findFirst({
-      where: {
-        listingId,
-        status: { in: mutableBoostStatuses },
-        startsAt: { lt: endsAt },
-        endsAt: { gt: startsAt },
-      },
-      select: { id: true },
-    });
-
-    if (overlappingBoost) {
-      throw new BadRequestException(
-        'This listing already has an overlapping active or scheduled boost',
-      );
-    }
+    const endsAt = addDays(startsAt, boostPackage.durationDays);
 
     if (createBoostDto.paymentMethod === 'WALLET') {
       return this.createWalletBoost({
+        requestId: createBoostDto.requestId,
         user,
         listingId,
         listingTitle: listing.title,
+        categoryId: listing.categoryId,
         boostPackage,
         startsAt,
         endsAt,
       });
     }
 
+    if (
+      this.paymentsService.providerName === 'dev' &&
+      process.env.NODE_ENV === 'production'
+    )
+      throw new BadRequestException(
+        'Gateway unavailable. Choose wallet payment.',
+      );
     const boost = await this.prisma.$transaction(async (tx) => {
+      await lockBoosts(tx);
+      await reserveListing(tx, listingId, startsAt, endsAt);
       const transaction = await tx.transaction.create({
         data: {
           userId: user.id,
@@ -358,7 +364,7 @@ export class BoostsService implements OnModuleInit {
           status: TransactionStatus.PENDING,
           amount: boostPackage.price,
           currency: boostPackage.currency,
-          provider: 'dev',
+          provider: this.paymentsService.providerName,
           metadata: {
             ...buildBoostPackageMetadata(boostPackage),
             requestedStartsAt: startsAt.toISOString(),
@@ -387,21 +393,40 @@ export class BoostsService implements OnModuleInit {
       return boost;
     }
 
-    const paymentIntent = await this.paymentsService.createBoostPaymentIntent({
-      transactionId: boost.transaction.id,
-      boostId: boost.id,
-      userId: user.id,
-      listingId,
-      listingTitle: listing.title,
-      type: TransactionType.BOOST_PURCHASE,
-      amount: new Prisma.Decimal(boost.transaction.amount),
-      currency: boost.transaction.currency,
-      metadata: {
-        ...buildBoostPackageMetadata(boostPackage),
-        requestedStartsAt: startsAt.toISOString(),
-        requestedEndsAt: endsAt.toISOString(),
-      },
-    });
+    let paymentIntent: Awaited<
+      ReturnType<PaymentsService['createBoostPaymentIntent']>
+    >;
+    try {
+      paymentIntent = await this.paymentsService.createBoostPaymentIntent({
+        transactionId: boost.transaction.id,
+        boostId: boost.id,
+        userId: user.id,
+        listingId,
+        listingTitle: listing.title,
+        type: TransactionType.BOOST_PURCHASE,
+        amount: new Prisma.Decimal(boost.transaction.amount),
+        currency: boost.transaction.currency,
+        metadata: {
+          ...buildBoostPackageMetadata(boostPackage),
+          requestedStartsAt: startsAt.toISOString(),
+          requestedEndsAt: endsAt.toISOString(),
+        },
+      });
+    } catch (error) {
+      await this.prisma.transaction.update({
+        where: { id: boost.transaction.id, status: 'PENDING' },
+        data: {
+          status: 'FAILED',
+          boosts: {
+            updateMany: {
+              where: { status: 'SCHEDULED' },
+              data: { status: 'CANCELLED' },
+            },
+          },
+        },
+      });
+      throw error;
+    }
     const paymentMetadata = {
       ...buildBoostPackageMetadata(boostPackage),
       requestedStartsAt: startsAt.toISOString(),
@@ -431,6 +456,28 @@ export class BoostsService implements OnModuleInit {
     };
   }
 
+  async simulateFailure(userId: string, id: string) {
+    const boost = await this.prisma.boost.findFirst({
+      where: {
+        id,
+        purchaserId: userId,
+        status: 'SCHEDULED',
+        transaction: { provider: 'dev', status: 'PENDING' },
+      },
+      include: { transaction: true },
+    });
+    if (
+      process.env.NODE_ENV === 'production' ||
+      !boost?.transaction?.providerRef
+    )
+      throw new BadRequestException('Development checkout unavailable');
+    return this.paymentsService.handleWebhook(
+      'dev',
+      { providerRef: boost.transaction.providerRef, status: 'failed' },
+      {},
+    );
+  }
+
   async markPaymentSucceeded(
     user: ActingUser,
     boostId: string,
@@ -441,10 +488,6 @@ export class BoostsService implements OnModuleInit {
       boostId,
       completeBoostPaymentDto,
     );
-
-    if (boost?.listingId) {
-      await this.syncListingBoostState([boost.listingId]);
-    }
 
     return boost;
   }
@@ -459,25 +502,30 @@ export class BoostsService implements OnModuleInit {
       throw new NotFoundException('Listing not found');
     }
 
-    await this.refreshExpiredBoosts({ listingId });
-
     const now = new Date();
 
     return this.prisma.boost.findMany({
       where: {
         listingId,
+        ...paidBoost,
         status: BoostStatus.ACTIVE,
         startsAt: { lte: now },
         endsAt: { gt: now },
       },
       orderBy: [{ placement: 'asc' }, { endsAt: 'asc' }],
-      include: boostInclude,
+      select: {
+        id: true,
+        listingId: true,
+        placement: true,
+        status: true,
+        startsAt: true,
+        endsAt: true,
+        packageId: true,
+      },
     });
   }
 
   async listMine(userId: string, query: QueryBoostsDto) {
-    await this.refreshExpiredBoosts({ purchaserId: userId });
-
     return this.prisma.boost.findMany({
       where: this.buildBoostWhere({ ...query, purchaserId: userId }),
       orderBy: { createdAt: 'desc' },
@@ -486,8 +534,6 @@ export class BoostsService implements OnModuleInit {
   }
 
   async listForAdmin(query: QueryBoostsDto) {
-    await this.refreshExpiredBoosts();
-
     return this.prisma.boost.findMany({
       where: this.buildBoostWhere(query),
       orderBy: { createdAt: 'desc' },
@@ -496,13 +542,12 @@ export class BoostsService implements OnModuleInit {
   }
 
   async listActiveBoostedListings(query: QueryBoostsDto) {
-    await this.refreshExpiredBoosts();
-
     const now = new Date();
 
     return this.prisma.boost.findMany({
       where: {
         ...this.buildBoostWhere(query),
+        ...paidBoost,
         status: { in: activeBoostStatuses },
         startsAt: { lte: now },
         endsAt: { gt: now },
@@ -512,8 +557,31 @@ export class BoostsService implements OnModuleInit {
     });
   }
 
-  expireEndedBoosts() {
-    return this.refreshExpiredBoosts();
+  expireEndedBoosts(id?: string) {
+    return this.expiration!.expireEndedBoosts(new Date(), id);
+  }
+
+  async slotRules() {
+    const rows = await this.prisma.marketplaceSetting.findMany({
+      where: { key: { startsWith: slotKey } },
+    });
+    return {
+      defaultSlots,
+      limits: Object.fromEntries(
+        rows.map((row) => [row.key.slice(slotKey.length), Number(row.value)]),
+      ),
+    };
+  }
+  async setSlots(categoryId: string, slots: number) {
+    if (!(await this.prisma.category.findUnique({ where: { id: categoryId } })))
+      throw new NotFoundException('Category not found');
+    const key = slotKey + categoryId;
+    await this.prisma.marketplaceSetting.upsert({
+      where: { key },
+      create: { key, value: slots },
+      update: { value: slots },
+    });
+    return this.expireEndedBoosts();
   }
 
   listPackages(includeInactive = false) {
@@ -534,7 +602,10 @@ export class BoostsService implements OnModuleInit {
       throw new NotFoundException('Listing not found');
     }
 
-    return this.prisma.boostPackage.findMany({
+    return this.availablePackages(listing);
+  }
+  private async availablePackages(listing: BoostableListing) {
+    const packages = await this.prisma.boostPackage.findMany({
       where: {
         isActive: true,
         ...buildPackageAvailabilityWhere(listing),
@@ -542,6 +613,21 @@ export class BoostsService implements OnModuleInit {
       orderBy: [{ sortOrder: 'asc' }, { price: 'asc' }, { name: 'asc' }],
       include: boostPackageInclude,
     });
+    const scope = (p: (typeof packages)[number]) =>
+      p.categories.some((c) => c.categoryId === listing.categoryId)
+        ? 2
+        : p.categories.length
+          ? 1
+          : 0;
+    return packages.filter(
+      (p) =>
+        !packages.some(
+          (q) =>
+            p.placement === q.placement &&
+            p.durationDays === q.durationDays &&
+            scope(q) > scope(p),
+        ),
+    );
   }
 
   async createPackage(dto: CreateBoostPackageDto) {
@@ -628,38 +714,12 @@ export class BoostsService implements OnModuleInit {
     };
   }
 
-  private async refreshExpiredBoosts(where: Prisma.BoostWhereInput = {}) {
-    const expiringBoosts = await this.prisma.boost.findMany({
-      where: {
-        ...where,
-        status: { in: mutableBoostStatuses },
-        endsAt: { lte: new Date() },
-      },
-      select: { id: true, listingId: true },
-    });
-
-    if (!expiringBoosts.length) {
-      return;
-    }
-
-    await this.prisma.boost.updateMany({
-      where: {
-        id: { in: expiringBoosts.map((boost) => boost.id) },
-      },
-      data: {
-        status: BoostStatus.EXPIRED,
-      },
-    });
-    await this.syncListingBoostState(
-      [...new Set(expiringBoosts.map((boost) => boost.listingId))],
-      new Date(),
-    );
-  }
-
   private async createWalletBoost(input: {
+    requestId?: string;
     user: ActingUser;
     listingId: string;
     listingTitle: string;
+    categoryId: string;
     boostPackage: ResolvedBoostPackage;
     startsAt: Date;
     endsAt: Date;
@@ -668,121 +728,158 @@ export class BoostsService implements OnModuleInit {
       input;
     const now = new Date();
 
-    const boost = await this.prisma.$transaction(async (tx) => {
-      const wallet = await tx.walletAccount.upsert({
-        where: { userId: user.id },
-        update: {},
-        create: {
-          userId: user.id,
-          currency: boostPackage.currency,
-        },
-      });
-
-      if (wallet.currency !== boostPackage.currency) {
-        throw new BadRequestException(
-          'Wallet currency does not match boost package currency',
+    const providerRef = input.requestId
+      ? `wallet:${user.id}:${input.requestId}`
+      : `wallet:${user.id}:${now.getTime()}:${Math.random().toString(36).slice(2, 10)}`;
+    const { boost, replay } = await this.prisma.$transaction(
+      async (tx) => {
+        await lockBoosts(tx);
+        if (input.requestId) {
+          const prior = await tx.boost.findFirst({
+            where: {
+              purchaserId: user.id,
+              transaction: { provider: 'wallet', providerRef },
+            },
+            include: boostInclude,
+          });
+          if (prior) {
+            if (
+              prior.listingId !== listingId ||
+              prior.packageId !== boostPackage.id ||
+              prior.transaction?.status !== 'SUCCEEDED'
+            ) {
+              throw new BadRequestException(
+                'This payment reference was already used. Check purchase history.',
+              );
+            }
+            return { boost: prior, replay: true };
+          }
+        }
+        await reserveListing(tx, listingId, startsAt, endsAt);
+        const window = await paidWindow(
+          tx,
+          input.categoryId,
+          boostPackage.placement,
+          startsAt,
+          endsAt,
+          new Date(),
         );
-      }
+        const wallet = await tx.walletAccount.upsert({
+          where: { userId: user.id },
+          update: {},
+          create: {
+            userId: user.id,
+            currency: boostPackage.currency,
+          },
+        });
 
-      if (new Prisma.Decimal(wallet.balance).lt(boostPackage.price)) {
-        throw new BadRequestException('Insufficient wallet balance');
-      }
+        if (wallet.currency !== boostPackage.currency) {
+          throw new BadRequestException(
+            'Wallet currency does not match boost package currency',
+          );
+        }
 
-      const nextBalance = new Prisma.Decimal(wallet.balance).minus(
-        boostPackage.price,
-      );
+        if (new Prisma.Decimal(wallet.balance).lt(boostPackage.price)) {
+          throw new BadRequestException('Insufficient wallet balance');
+        }
 
-      const transaction = await tx.transaction.create({
-        data: {
+        const nextBalance = new Prisma.Decimal(wallet.balance).minus(
+          boostPackage.price,
+        );
+
+        const transaction = await tx.transaction.create({
+          data: {
+            userId: user.id,
+            listingId,
+            type: TransactionType.BOOST_PURCHASE,
+            status: TransactionStatus.SUCCEEDED,
+            amount: boostPackage.price,
+            currency: boostPackage.currency,
+            provider: 'wallet',
+            providerRef,
+            metadata: {
+              ...buildBoostPackageMetadata(boostPackage),
+              paidAt: now.toISOString(),
+              walletPaidAt: now.toISOString(),
+              requestedStartsAt: startsAt.toISOString(),
+              requestedEndsAt: endsAt.toISOString(),
+            },
+          },
+          select: { id: true },
+        });
+
+        const createdBoost = await tx.boost.create({
+          data: {
+            listingId,
+            purchaserId: user.id,
+            transactionId: transaction.id,
+            packageId: boostPackage.id,
+            placement: boostPackage.placement,
+            ...window,
+          },
+          include: boostInclude,
+        });
+
+        await tx.walletAccount.update({
+          where: { id: wallet.id, balance: wallet.balance },
+          data: {
+            balance: nextBalance,
+          },
+        });
+
+        await tx.walletLedger.create({
+          data: {
+            walletId: wallet.id,
+            transactionId: transaction.id,
+            type: 'BOOST_PURCHASE',
+            amount: boostPackage.price.mul(-1),
+            currency: boostPackage.currency,
+            balanceAfter: nextBalance,
+            metadata: {
+              boostId: createdBoost.id,
+              listingId,
+              ...buildBoostPackageMetadata(boostPackage),
+            },
+          },
+        });
+
+        if (window.status === 'ACTIVE')
+          await syncBoosts(tx, [listingId], window.startsAt);
+
+        return { boost: createdBoost, replay: false };
+      },
+      { maxWait: 3000, timeout: 18000 },
+    );
+
+    // Search and notification delivery must not delay the committed receipt.
+    if (!replay && boost.status === 'ACTIVE') {
+      void indexBoosts(this.indexer, [listingId]);
+      void this.notifications
+        ?.notifyBoostActivated({
           userId: user.id,
+          boostId: boost.id,
           listingId,
-          type: TransactionType.BOOST_PURCHASE,
-          status: TransactionStatus.SUCCEEDED,
+          listingTitle,
+          transactionId: boost.transactionId,
+          placement: boostPackage.placement,
+          boostPackageId: boostPackage.id,
+          boostPackageName: boostPackage.name,
           amount: boostPackage.price,
           currency: boostPackage.currency,
           provider: 'wallet',
-          providerRef: `wallet:${user.id}:${now.getTime()}:${Math.random()
-            .toString(36)
-            .slice(2, 10)}`,
+          providerRef: boost.transaction?.providerRef,
+          startsAt: boost.startsAt,
+          endsAt: boost.endsAt,
           metadata: {
-            ...buildBoostPackageMetadata(boostPackage),
-            paidAt: now.toISOString(),
-            walletPaidAt: now.toISOString(),
-            activatedStartsAt: startsAt.toISOString(),
-            activatedEndsAt: endsAt.toISOString(),
+            paymentMethod: 'WALLET',
           },
-        },
-        select: { id: true },
-      });
-
-      const createdBoost = await tx.boost.create({
-        data: {
-          listingId,
-          purchaserId: user.id,
-          transactionId: transaction.id,
-          packageId: boostPackage.id,
-          placement: boostPackage.placement,
-          status: BoostStatus.ACTIVE,
-          startsAt,
-          endsAt,
-        },
-        include: boostInclude,
-      });
-
-      await tx.walletAccount.update({
-        where: { id: wallet.id },
-        data: {
-          balance: nextBalance,
-        },
-      });
-
-      await tx.walletLedger.create({
-        data: {
-          walletId: wallet.id,
-          transactionId: transaction.id,
-          type: 'BOOST_PURCHASE',
-          amount: boostPackage.price.mul(-1),
-          currency: boostPackage.currency,
-          balanceAfter: nextBalance,
-          metadata: {
-            boostId: createdBoost.id,
-            listingId,
-            ...buildBoostPackageMetadata(boostPackage),
-          },
-        },
-      });
-
-      await this.syncListingBoostState([listingId], now, tx);
-
-      return createdBoost;
-    });
-
-    try {
-      await this.notifications?.notifyBoostActivated({
-        userId: user.id,
-        boostId: boost.id,
-        listingId,
-        listingTitle,
-        transactionId: boost.transactionId,
-        placement: boostPackage.placement,
-        boostPackageId: boostPackage.id,
-        boostPackageName: boostPackage.name,
-        amount: boostPackage.price,
-        currency: boostPackage.currency,
-        provider: 'wallet',
-        providerRef: boost.transaction?.providerRef,
-        startsAt,
-        endsAt,
-        metadata: {
-          paymentMethod: 'WALLET',
-        },
-      });
-    } catch (error) {
-      this.logger.warn(
-        `Could not persist wallet boost activation notification for ${boost.id}`,
-      );
+        })
+        .catch(() => {
+          this.logger.warn(
+            `Could not persist wallet boost activation notification for ${boost.id}`,
+          );
+        });
     }
-
     return {
       ...boost,
       payment: {
@@ -809,66 +906,29 @@ export class BoostsService implements OnModuleInit {
     listing: BoostableListing,
     createBoostDto: CreateBoostDto,
   ): Promise<ResolvedBoostPackage> {
-    if (createBoostDto.packageId) {
-      if (createBoostDto.durationDays || createBoostDto.endsAt) {
-        throw new BadRequestException(
-          'Boost package duration cannot be overridden',
-        );
-      }
-
-      const boostPackage = await this.prisma.boostPackage.findFirst({
-        where: {
-          id: createBoostDto.packageId,
-          isActive: true,
-          ...buildPackageAvailabilityWhere(listing),
-        },
-      });
-
-      if (!boostPackage) {
-        throw new NotFoundException('Boost package not found');
-      }
-
-      return {
-        id: boostPackage.id,
-        name: boostPackage.name,
-        placement: boostPackage.placement,
-        price: new Prisma.Decimal(boostPackage.price),
-        currency: boostPackage.currency,
-        durationDays: boostPackage.durationDays,
-      };
-    }
-
-    const placement = createBoostDto.placement ?? defaultBoostPlacement;
-    const requestedDurationDays = createBoostDto.durationDays;
-    const boostPackage = await this.prisma.boostPackage.findFirst({
-      where: {
-        placement,
-        isActive: true,
-        ...buildPackageAvailabilityWhere(listing),
-        ...(requestedDurationDays
-          ? { durationDays: requestedDurationDays }
-          : {}),
-      },
-      orderBy: [{ sortOrder: 'asc' }, { price: 'asc' }],
-    });
-
-    if (boostPackage) {
-      return {
-        id: boostPackage.id,
-        name: boostPackage.name,
-        placement: boostPackage.placement,
-        price: new Prisma.Decimal(boostPackage.price),
-        currency: boostPackage.currency,
-        durationDays: boostPackage.durationDays,
-      };
-    }
-
+    if (createBoostDto.packageId && createBoostDto.durationDays)
+      throw new BadRequestException(
+        'Boost package duration cannot be overridden',
+      );
+    const packages = await this.availablePackages(listing);
+    const pkg = packages.find((p) =>
+      createBoostDto.packageId
+        ? p.id === createBoostDto.packageId
+        : p.placement === (createBoostDto.placement ?? defaultBoostPlacement) &&
+          (!createBoostDto.durationDays ||
+            p.durationDays === createBoostDto.durationDays),
+    );
+    if (!pkg)
+      throw new BadRequestException(
+        'No active package matches this category and duration',
+      );
     return {
-      name: 'Legacy boost',
-      placement,
-      price: defaultBoostPrice,
-      currency: defaultBoostCurrency,
-      durationDays: requestedDurationDays ?? defaultBoostDurationDays,
+      id: pkg.id,
+      name: pkg.name,
+      placement: pkg.placement,
+      price: new Prisma.Decimal(pkg.price),
+      currency: pkg.currency,
+      durationDays: pkg.durationDays,
     };
   }
 
@@ -884,61 +944,6 @@ export class BoostsService implements OnModuleInit {
         category: { connect: { id: categoryId } },
       })),
     };
-  }
-
-  private async syncListingBoostState(
-    listingIds: string[],
-    now = new Date(),
-    tx: Prisma.TransactionClient | PrismaService = this.prisma,
-  ) {
-    const uniqueListingIds = [...new Set(listingIds)].filter(Boolean);
-
-    if (!uniqueListingIds.length) {
-      return;
-    }
-
-    const activeBoosts = await tx.boost.findMany({
-      where: {
-        listingId: { in: uniqueListingIds },
-        status: BoostStatus.ACTIVE,
-        startsAt: { lte: now },
-        endsAt: { gt: now },
-      },
-      select: {
-        listingId: true,
-        endsAt: true,
-      },
-      orderBy: [{ endsAt: 'desc' }],
-    });
-    const boostsByListing = new Map<
-      string,
-      Array<{ listingId: string; endsAt: Date }>
-    >();
-
-    for (const boost of activeBoosts) {
-      const listingBoosts = boostsByListing.get(boost.listingId) ?? [];
-      listingBoosts.push(boost);
-      boostsByListing.set(boost.listingId, listingBoosts);
-    }
-
-    await Promise.all(
-      uniqueListingIds.map((listingId) => {
-        const listingBoosts = boostsByListing.get(listingId) ?? [];
-        const boostedUntil = listingBoosts.length
-          ? new Date(
-              Math.max(...listingBoosts.map((boost) => boost.endsAt.getTime())),
-            )
-          : null;
-
-        return tx.listing.update({
-          where: { id: listingId },
-          data: {
-            boostedUntil,
-            boostPriority: listingBoosts.length || null,
-          },
-        });
-      }),
-    );
   }
 
   private requireSellerProfilesService() {

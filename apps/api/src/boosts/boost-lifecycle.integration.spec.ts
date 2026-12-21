@@ -105,12 +105,16 @@ describe('Seller boost purchase lifecycle integration', () => {
     });
 
     const prisma = {
+      $executeRaw: jest.fn(),
+      marketplaceSetting: { findUnique: jest.fn().mockResolvedValue(null) },
       listing: {
         findUnique: jest.fn().mockResolvedValue(listing),
         update: jest.fn(),
       },
       boostPackage: {
-        findFirst: jest.fn().mockResolvedValue(boostPackage),
+        findMany: jest
+          .fn()
+          .mockResolvedValue([{ ...boostPackage, categories: [] }]),
       },
       walletAccount: {
         upsert: jest.fn().mockResolvedValue(wallet),
@@ -126,9 +130,22 @@ describe('Seller boost purchase lifecycle integration', () => {
         create: transactionCreate,
       },
       boost: {
+        count: jest.fn().mockResolvedValue(0),
+        updateManyAndReturn: jest.fn(({ where }) => {
+          if (!where.OR) return [];
+          const result = boostUpdateMany({
+            where: {
+              status: { in: [BoostStatus.ACTIVE] },
+              endsAt: where.OR[0].endsAt,
+            },
+            data: { status: BoostStatus.EXPIRED },
+          });
+          return result.count ? [{ listingId: listing.id }] : [];
+        }),
         findMany: jest
           .fn()
-          .mockImplementation(() =>
+          .mockImplementation(({ where }) =>
+            where.status === 'ACTIVE' &&
             storedBoost?.status === BoostStatus.ACTIVE
               ? [{ listingId: listing.id, endsAt: storedBoost.endsAt }]
               : [],
@@ -187,7 +204,7 @@ describe('Seller boost purchase lifecycle integration', () => {
     expect(transactionCall?.data.status).toBe(TransactionStatus.SUCCEEDED);
     expect(walletLedgerCreate).toHaveBeenCalledTimes(1);
     expect(prisma.walletAccount.update).toHaveBeenCalledWith({
-      where: { id: wallet.id },
+      where: { id: wallet.id, balance: wallet.balance },
       data: { balance: new Prisma.Decimal(65) },
     });
     expect(prisma.listing.update).toHaveBeenCalledWith({
