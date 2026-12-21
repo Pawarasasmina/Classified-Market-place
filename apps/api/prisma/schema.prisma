@@ -167,6 +167,8 @@ enum ListingPriorityRuleTarget {
 }
 
 model User {
+  alertPreferences             AlertPreferences?
+  alertEvents                  AlertEvent[]
   id                       String                    @id @default(uuid())
   email                    String                    @unique
   googleId                 String?                   @unique
@@ -407,6 +409,7 @@ model SellerBadgeAssignment {
 }
 
 model Listing {
+  alertPrice             ListingAlertPrice?
   id                     String             @id @default(uuid())
   clientDraftKey         String?
   title                  String
@@ -420,6 +423,7 @@ model Listing {
   listingPaymentMode     ListingPaymentMode @default(FREE)
   attributes             Json?
   submittedAt            DateTime?
+  feeCycleStartedAt      DateTime?
   approvedAt             DateTime?
   rejectedAt             DateTime?
   reviewedAt             DateTime?
@@ -947,6 +951,7 @@ model MediaAsset {
 }
 
 model Notification {
+  event          AlertEvent?
   id             String           @id @default(uuid())
   userId         String
   actorId        String?
@@ -1018,4 +1023,35 @@ model PhoneOtpChallenge {
 
   @@index([userId, createdAt])
   @@index([phone, createdAt])
+}
+
+model AlertPreferences {
+  userId         String    @id
+  priceDrops     Boolean   @default(true)
+  expiry         Boolean   @default(true)
+  whatsappLeads  Boolean   @default(false)
+  whatsappOffers Boolean   @default(false)
+  verifiedAt     DateTime?
+  updatedAt      DateTime  @updatedAt
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// Keep a receipt after dismissal so a replay cannot recreate a read or deleted alert.
+model AlertEvent {
+  userId         String
+  key            String
+  notificationId String?       @unique
+  createdAt      DateTime      @default(now())
+  notification   Notification? @relation(fields: [notificationId], references: [id], onDelete: SetNull)
+  user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, key])
+}
+
+// Preserve the last published price while an edit is under review.
+model ListingAlertPrice {
+  listingId String  @id
+  price     Decimal @db.Decimal(12, 2)
+  currency  String
+  listing   Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
 }

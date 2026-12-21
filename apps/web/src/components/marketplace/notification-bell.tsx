@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { notifyReadChange, useNotificationSync } from "@/lib/notification-sync";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -76,7 +77,9 @@ export function NotificationBell({
   );
   const [loading, setLoading] = useState(false);
 
+  const revision = useRef(0);
   const refresh = useCallback(async () => {
+    const request = ++revision.current;
     const [countResponse, latest] = await Promise.all([
       notificationRequest<{ count: number }>(
         apiBaseUrl,
@@ -90,23 +93,12 @@ export function NotificationBell({
       ),
     ]);
 
+    if (request !== revision.current) return;
     setCount(countResponse.count);
     setNotifications(latest);
   }, [accessToken, apiBaseUrl]);
 
-  useEffect(() => {
-    const timeout = window.setTimeout(() => {
-      void refresh().catch(() => null);
-    }, 0);
-    const interval = window.setInterval(() => {
-      void refresh().catch(() => null);
-    }, 30000);
-
-    return () => {
-      window.clearTimeout(timeout);
-      window.clearInterval(interval);
-    };
-  }, [refresh]);
+  useNotificationSync(refresh);
 
   useEffect(() => {
     if (!open) {
@@ -145,6 +137,7 @@ export function NotificationBell({
         })),
       );
       setCount(0);
+      notifyReadChange();
     } finally {
       setLoading(false);
     }
@@ -171,7 +164,9 @@ export function NotificationBell({
           method: "PATCH",
           body: JSON.stringify({ read: true }),
         },
-      ).catch(() => refresh().catch(() => null));
+      )
+        .then(notifyReadChange)
+        .catch(() => refresh().catch(() => null));
     }
 
     router.push(href);

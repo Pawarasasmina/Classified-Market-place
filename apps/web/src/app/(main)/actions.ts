@@ -6,7 +6,7 @@ import { parseAttributes } from "@/lib/listing-attributes";
 import { revalidatePath, updateTag } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { assignableUserRoles } from "@/lib/admin-permissions";
+import { assignableUserRoles, hasAdminPermission } from "@/lib/admin-permissions";
 import {
   changePassword,
   boostListing,
@@ -1303,10 +1303,11 @@ export async function updateListingAction(
     };
   }
 
-  const { accessToken } = await requireSessionContext("/my-listings");
+  const { accessToken, user } = await requireSessionContext("/my-listings");
 
+  let updated;
   try {
-    await updateListing(accessToken, parsed.data.listingId, {
+    updated = await updateListing(accessToken, parsed.data.listingId, {
       categorySlug: parsed.data.categorySlug,
       title: parsed.data.title,
       description: parsed.data.description,
@@ -1324,40 +1325,51 @@ export async function updateListingAction(
     };
   }
 
-  revalidatePath("/my-listings");
-  revalidatePath(`/listings/${parsed.data.listingId}`);
-  return { redirectTo: "/my-listings" };
+  refreshListingViews(parsed.data.listingId);
+  const redirectTo = updated.sellerId !== user.id && hasAdminPermission(user.role, "LISTINGS_MODERATE")
+    ? withQueryParam("/admin/listings", { moderation: "updated", message: "Changes submitted for review." })
+    : withQueryParam("/my-listings", { message: "Changes submitted for review. Your ad stays private until approval and any required payment." });
+  return { redirectTo };
+}
+
+function refreshListingViews(listingId: string) {
+  for (const path of ["/", "/search", "/my-listings", "/admin/listings", "/saved", "/listings/" + listingId]) revalidatePath(path);
+}
+
+async function changeSellerListing(formData: FormData, remove: boolean) {
+  const listingId = String(formData.get("listingId") ?? "");
+  const action = remove ? "DELETE" : String(formData.get("status") ?? "");
+  const { accessToken } = await requireSessionContext("/my-listings");
+  if (!z.string().uuid().safeParse(listingId).success) {
+    redirect(withQueryParam("/my-listings", { message: "Invalid listing." }));
+  }
+  let message: string;
+  try {
+    if (action === "DELETE" && remove) {
+      await deleteListing(accessToken, listingId);
+      message = "Listing deleted.";
+    } else if (action === "RENEW" || action === "RESUBMIT") {
+      await updateListing(accessToken, listingId, { reviewAction: action });
+      message = "Submitted for review. Your ad stays private until approval and any required payment.";
+    } else if (action === "SOLD" || action === "REMOVED" || action === "PAUSED") {
+      await updateListing(accessToken, listingId, { status: action });
+      message = action === "SOLD" ? "Marked as sold." : action === "PAUSED" ? "Listing paused." : "Listing removed.";
+    } else {
+      message = "Choose an available listing action.";
+    }
+  } catch (error) {
+    message = getActionMessage(error, "Could not update this listing. Refresh and try again.");
+  }
+  refreshListingViews(listingId);
+  redirect(withQueryParam("/my-listings", { message }));
 }
 
 export async function deleteListingAction(formData: FormData) {
-  const listingId = String(formData.get("listingId") ?? "");
-  const { accessToken } = await requireSessionContext("/my-listings");
-
-  if (listingId) {
-    await deleteListing(accessToken, listingId);
-  }
-
-  revalidatePath("/my-listings");
-  redirect("/my-listings");
+  return changeSellerListing(formData, true);
 }
 
 export async function updateListingStatusAction(formData: FormData) {
-  const listingId = String(formData.get("listingId") ?? "");
-  const status = String(formData.get("status") ?? "") as ApiListingStatus;
-  const allowedSellerStatuses: ApiListingStatus[] = [
-    "SOLD",
-    "REMOVED",
-    "PAUSED",
-  ];
-  const { accessToken } = await requireSessionContext("/my-listings");
-
-  if (listingId && allowedSellerStatuses.includes(status)) {
-    await updateListing(accessToken, listingId, { status });
-  }
-
-  revalidatePath("/my-listings");
-  revalidatePath(`/listings/${listingId}`);
-  redirect("/my-listings");
+  return changeSellerListing(formData, false);
 }
 
 export async function boostListingAction(formData: FormData) {
@@ -2034,6 +2046,35 @@ export async function updateAdminUserAction(formData: FormData) {
   revalidatePath("/admin/reports/seller-approvals");
   revalidatePath(returnTo);
   redirect(withQueryParam(returnTo, { user: "updated" }));
+}
+
+export async function moderateSelectedListingsAction(formData: FormData) {
+  const { accessToken, user } = await requireSessionContext("/admin/listings");
+  const returnTo = getSafeNextPath(formData.get("returnTo"), "/admin/listings");
+  const ids = [...new Set(formData.getAll("listingId").map(String))];
+  const status = formData.get("status");
+  if (!hasAdminPermission(user.role, "LISTINGS_MODERATE") || !ids.length || ids.length > 50 ||
+      ids.some(id => !z.string().uuid().safeParse(id).success) ||
+      (status !== "ACTIVE" && status !== "PAUSED" && status !== "REJECTED")) {
+    redirect(withQueryParam(returnTo, { moderation: "invalid" }));
+  }
+  const reason = status === "REJECTED" ? cleanOptional(String(formData.get("reason") ?? "")) : undefined;
+  let updated = 0;
+  let failure = "";
+  for (const id of ids) {
+    try {
+      await moderateListing(accessToken, id, status, reason, status === "PAUSED" ? "ACTIVE" : "PENDING");
+      revalidatePath("/listings/" + id);
+      updated++;
+    } catch (error) {
+      if (!failure) failure = getActionMessage(error, "Review the listing status and seller limits.");
+    }
+  }
+  for (const path of ["/", "/admin", "/admin/listings", "/my-listings", "/search", "/saved"]) revalidatePath(path);
+  redirect(withQueryParam(returnTo, {
+    moderation: updated === ids.length ? "updated" : "error",
+    message: "Updated " + updated + " of " + ids.length + " listings. " + failure,
+  }));
 }
 
 export async function moderateListingAction(formData: FormData) {

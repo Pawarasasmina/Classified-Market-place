@@ -65,7 +65,7 @@ export class ListingsController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(...rolesForPermission('LISTINGS_MODERATE'))
   bulkImport(
-    @CurrentUser() user: { id: string },
+    @CurrentUser() user: { id: string; role: string },
     @Body() dto: BulkImportListingsDto,
   ) {
     return this.listingsService.bulkImport(user, dto);

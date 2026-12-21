@@ -260,6 +260,13 @@ function getLatestListingFeeTransactions(
   return byListing;
 }
 
+function isRenewableListing(listing: MarketplaceListing) {
+  return listing.status === "Expired" || (
+    ["Paused", "Active"].includes(listing.status) &&
+    !!listing.expiresAt && new Date(listing.expiresAt).getTime() <= Date.now()
+  );
+}
+
 function getListingPaymentInfo(
   listing: MarketplaceListing,
   listingFeeTransactions: Map<string, MarketplaceTransaction>,
@@ -1817,6 +1824,8 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
         </div>
         {listings.length ? (
           listings.map((listing) => {
+            const expired = isRenewableListing(listing);
+            const editable = !["Sold", "Removed", "Deleted"].includes(listing.status);
             const paymentInfo = getListingPaymentInfo(
               listing,
               latestListingFeeTransactions,
@@ -1931,27 +1940,36 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
                     {listing.description}
                   </p>
                   {listing.status === "Draft" ? <p className="mt-2 text-sm">Not public: this is a draft. Next action: finish editing and submit for approval.</p> : null}
-                  {listing.status === "Paused" ? <p className="mt-2 text-sm">Not public: this ad is paused. Next action: open Edit ad, review the details and submit it for moderation again. Quota and payment checks still apply.</p> : null}
-                  {listing.status === "Expired" ? <p className="mt-2 text-sm">Not public: this ad has expired. Next action: open Edit ad, review the details and submit it for moderation again. Current quota and approval rules apply.</p> : null}
+                  {listing.status === "Active" && listing.expiresAt && !expired ? (
+                    <p className="mt-2 text-sm">Expires {formatReviewDate(listing.expiresAt)}</p>
+                  ) : null}
+                  {expired || listing.status === "Paused" ? (
+                    <p className="mt-2 text-sm">
+                      {expired ? "This ad has expired. Renew it to start a new term after approval." : "Your ad is paused. Resubmit it for review when you are ready."} Current category limits and fees apply. No payment is taken on submission.
+                    </p>
+                  ) : null}
                   {["Removed", "Deleted", "Sold"].includes(listing.status) ? <p className="mt-2 text-sm">Not public: this ad is {listing.status.toLowerCase()}. Create a new ad for another available item; contact support if this status is incorrect.</p> : null}
                 </div>
                 <div className="grid gap-2 seller-listing-row__actions">
-                  <Link
-                    href={
-                      listing.status === "Active"
-                        ? `/listings/${listing.id}`
-                        : `/listings/${listing.id}/edit`
-                    }
-                    className="action-secondary px-3 py-2 text-center text-sm font-semibold"
-                  >
-                    {listing.status === "Active" ? "View ad" : "Review ad"}
-                  </Link>
-                  <Link
-                    href={`/listings/${listing.id}/edit`}
-                    className="action-secondary px-3 py-2 text-center text-sm font-semibold"
-                  >
-                    Edit ad
-                  </Link>
+                  {listing.status === "Active" && !expired ? (
+                    <Link href={`/listings/${listing.id}`} className="action-secondary px-3 py-2 text-center text-sm font-semibold">
+                      View ad
+                    </Link>
+                  ) : null}
+                  {editable ? (
+                    <Link href={`/listings/${listing.id}/edit`} className="action-secondary px-3 py-2 text-center text-sm font-semibold">
+                      {listing.status === "Rejected" ? "Edit and resubmit" : listing.status === "Draft" ? "Finish draft" : "Edit ad"}
+                    </Link>
+                  ) : null}
+                  {expired || listing.status === "Paused" ? (
+                    <form action={updateListingStatusAction}>
+                      <input type="hidden" name="listingId" value={listing.id} />
+                      <input type="hidden" name="status" value={expired ? "RENEW" : "RESUBMIT"} />
+                      <button className="action-primary w-full px-3 py-2 text-sm font-semibold">
+                        {expired ? "Renew for review" : "Resubmit for review"}
+                      </button>
+                    </form>
+                  ) : null}
                   {paidActionsEnabled && (listing.status === "Pending" || listing.status === "Approved unpaid") && listing.approvedAt && listing.listingPaymentMode === "PAID" ? (
                     <Link
                       href={`/listings/${listing.id}/checkout`}
@@ -1960,7 +1978,7 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
                       View payment request
                     </Link>
                   ) : null}
-                  {paidActionsEnabled && listing.status === "Active" && !listing.isBoosted ? (
+                  {paidActionsEnabled && listing.status === "Active" && !expired && !listing.isBoosted ? (
                     (() => {
                       const existing = history.find(
                         (b) =>
@@ -2015,7 +2033,7 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
                     </div>
                   ) : null}
                   {listing.status === "Active" ||
-                  listing.status === "Paused" ? (
+                  listing.status === "Paused" || expired ? (
                     <div className="grid gap-2 sm:grid-cols-3">
                       <form action={updateListingStatusAction}>
                         <input
@@ -2028,7 +2046,7 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
                           Sold
                         </button>
                       </form>
-                      {listing.status === "Active" ? (
+                      {listing.status === "Active" && !expired ? (
                         <form action={updateListingStatusAction}>
                           <input
                             type="hidden"
@@ -2054,12 +2072,15 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
                       </form>
                     </div>
                   ) : null}
-                  <form action={deleteListingAction}>
+                  <details>
+                    <summary className="cursor-pointer text-center text-sm font-medium text-red-700">Delete</summary>
+                    <form action={deleteListingAction}>
                     <input type="hidden" name="listingId" value={listing.id} />
                     <button className="w-full rounded-md border border-red-300 bg-white px-3 py-2 text-sm font-medium text-red-700">
-                      Delete
+                      Confirm deletion
                     </button>
-                  </form>
+                    </form>
+                  </details>
                 </div>
               </section>
             );

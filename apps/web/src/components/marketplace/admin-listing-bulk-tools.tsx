@@ -690,11 +690,8 @@ export function AdminListingBulkTools({
           </h2>
           <p className="mt-2 max-w-3xl text-sm leading-6 text-[var(--muted)]">
             Upload an Excel-friendly CSV to create or update listings in bulk.
-            Imported rows are saved as admin-approved active listings, so they
-            are immediately manageable for blocking, deleting, or priority
-            promotion later. Payment mode, priority, boosts, and related admin
-            controls stay on their default or existing values and are not read
-            from the CSV.
+            New free listings publish after seller and quota checks. Edits and paid listings go to review.
+            The CSV cannot transfer ownership or set priority, boosts or payment terms.
           </p>
         </div>
 
@@ -836,10 +833,8 @@ export function AdminListingBulkTools({
                       Import summary
                     </p>
                     <p className="mt-2 text-sm leading-6 text-[var(--muted)]">
-                      Matching `listing_id` rows can be updated; all imported
-                      rows are approved as active listings, while payment,
-                      priority, and boost-related settings remain at their
-                      default or existing values.
+                      Matched listings return to review. Omit images to keep existing photos.
+                      Closed listings cannot be reopened by import.
                     </p>
                   </div>
                   <label className="flex items-center gap-2 rounded-xl border border-[var(--line)] bg-white px-3 py-2 text-sm font-semibold text-[var(--foreground)]">

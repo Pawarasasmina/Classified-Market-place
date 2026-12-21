@@ -6,6 +6,10 @@ export class ModerateListingDto {
   status!: ListingStatus;
 
   @IsOptional()
+  @IsEnum(ListingStatus)
+  expectedStatus?: ListingStatus;
+
+  @IsOptional()
   @IsString()
   @MaxLength(500)
   reason?: string;

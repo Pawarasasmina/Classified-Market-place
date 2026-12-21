@@ -4,6 +4,7 @@ import {
   ArrayMaxSize,
   IsArray,
   IsEnum,
+  IsIn,
   Max,
   IsNumber,
   IsObject,
@@ -16,6 +17,10 @@ import { MAX_LISTING_IMAGES } from '../../media/media.constants';
 import { ListingImageInputDto } from './listing-image-input.dto';
 
 export class UpdateListingDto {
+  @IsOptional()
+  @IsIn(['RENEW', 'RESUBMIT'])
+  reviewAction?: 'RENEW' | 'RESUBMIT';
+
   @IsOptional()
   @IsString()
   title?: string;

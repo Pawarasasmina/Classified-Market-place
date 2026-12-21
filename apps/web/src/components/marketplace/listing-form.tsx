@@ -483,7 +483,7 @@ export function ListingForm({ categories, listing, owner }: ListingFormProps) {
           : publishingDraft
             ? "Publish draft"
             : listing
-              ? "Save listing"
+              ? listing.status === "Rejected" ? "Resubmit for review" : "Save and submit for review"
               : "Create listing"}
       </button>
     </form>

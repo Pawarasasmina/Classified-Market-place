@@ -1386,7 +1386,7 @@ export async function fetchMyListing(accessToken: string, listingId: string) {
 
     return mapListing(listing);
   } catch (error) {
-    if (error instanceof MarketplaceApiError && error.status === 404) {
+    if (error instanceof MarketplaceApiError && [403, 404].includes(error.status)) {
       return null;
     }
 
@@ -2541,7 +2541,7 @@ export async function publishListingDraft(
 export async function updateListing(
   accessToken: string,
   listingId: string,
-  payload: Partial<ListingPayload>,
+  payload: Partial<ListingPayload> & { reviewAction?: "RENEW" | "RESUBMIT" },
 ) {
   const listing = await apiRequest<ApiListing>(`/listings/${listingId}`, {
     method: "PATCH",
@@ -2616,6 +2616,7 @@ export async function moderateListing(
   listingId: string,
   status: ApiListingStatus,
   reason?: string,
+  expectedStatus?: ApiListingStatus,
 ) {
   const listing = await apiRequest<ApiListing>(
     `/listings/admin/${listingId}/moderate`,
@@ -2623,7 +2624,7 @@ export async function moderateListing(
       method: "PATCH",
       accessToken,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status, reason }),
+      body: JSON.stringify({ status, reason, expectedStatus }),
     },
   );
 

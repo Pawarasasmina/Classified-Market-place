@@ -851,6 +851,26 @@ export class BoostsService implements OnModuleInit {
       { maxWait: 3000, timeout: 18000 },
     );
 
+    if (!replay && boost.transactionId) {
+      try {
+        await this.notifications?.notifyTransactionStatusChanged({
+          userId: user.id,
+          listingId,
+          listingTitle,
+          boostId: boost.id,
+          transactionId: boost.transactionId,
+          status: 'SUCCEEDED',
+          type: 'BOOST_PURCHASE',
+          amount: boostPackage.price,
+          currency: boostPackage.currency,
+          provider: 'wallet',
+        });
+      } catch {
+        this.logger.warn(
+          'Could not deliver wallet boost receipt for ' + boost.id,
+        );
+      }
+    }
     // Search and notification delivery must not delay the committed receipt.
     if (!replay && boost.status === 'ACTIVE') {
       void indexBoosts(this.indexer, [listingId]);

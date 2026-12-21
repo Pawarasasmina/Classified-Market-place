@@ -385,6 +385,7 @@ export class UsersService {
       await this.notifications?.notifySellerAccountDecision({
         userId,
         actorId,
+        version: user.updatedAt,
         previousTier: existingUser.sellerPriorityTier,
         nextTier: user.sellerPriorityTier,
       });

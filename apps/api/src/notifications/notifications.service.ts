@@ -1,4 +1,10 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { publicListingWhere } from '../listings/listing-visibility';
+import {
+  AlertPreferencesDto,
+  preferences,
+  sendWhatsApp,
+} from './alert-preferences';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import {
   BoostPlacement,
   ListingStatus,
@@ -15,6 +21,7 @@ import { MarkNotificationReadDto } from './dto/mark-notification-read.dto';
 import { QueryNotificationsDto } from './dto/query-notifications.dto';
 
 type CreateNotificationInput = {
+  eventKey?: string;
   userId: string;
   actorId?: string | null;
   listingId?: string | null;
@@ -28,6 +35,7 @@ type CreateNotificationInput = {
 };
 
 type NotifyMessageInput = {
+  sellerId?: string;
   recipientIds: string[];
   actorId: string;
   conversationId: string;
@@ -45,6 +53,7 @@ type NotifyListingStatusChangedInput = {
   actorId?: string | null;
   listingId: string;
   listingTitle: string;
+  version?: Date;
   status: ListingStatus;
   body?: string | null;
   metadata?: Prisma.InputJsonObject;
@@ -108,6 +117,7 @@ type NotifySellerRatedInput = {
   stars: number;
   review?: string | null;
   reviewStatus?: SellerReviewStatus | null;
+  version?: Date;
   updated: boolean;
   averageRating: number | null;
   ratingCount: number;
@@ -116,6 +126,7 @@ type NotifySellerRatedInput = {
 type NotifySellerAccountDecisionInput = {
   userId: string;
   actorId?: string | null;
+  version?: Date;
   previousTier: SellerPriorityTier;
   nextTier: SellerPriorityTier;
   metadata?: Prisma.InputJsonObject;
@@ -179,23 +190,54 @@ const notificationInclude = {
 export class NotificationsService {
   constructor(private readonly prisma: PrismaService) {}
 
+  private readonly logger = new Logger(NotificationsService.name);
+
+  preferences(userId: string, input?: AlertPreferencesDto) {
+    return preferences(this.prisma, userId, input);
+  }
+
   async createNotification(input: CreateNotificationInput) {
-    const notification = await this.prisma.notification.create({
-      data: {
-        userId: input.userId,
-        actorId: input.actorId ?? undefined,
-        listingId: input.listingId ?? undefined,
-        conversationId: input.conversationId ?? undefined,
-        messageId: input.messageId ?? undefined,
-        transactionId: input.transactionId ?? undefined,
-        type: input.type,
-        title: input.title,
-        body: input.body ?? undefined,
-        metadata: input.metadata,
-      },
-      include: notificationInclude,
-    });
-    return this.redactRatingNotification(notification);
+    try {
+      const notification = await this.prisma.notification.create({
+        data: {
+          userId: input.userId,
+          ...(input.eventKey
+            ? {
+                event: {
+                  create: { userId: input.userId, key: input.eventKey },
+                },
+              }
+            : {}),
+          actorId: input.actorId ?? undefined,
+          listingId: input.listingId ?? undefined,
+          conversationId: input.conversationId ?? undefined,
+          messageId: input.messageId ?? undefined,
+          transactionId: input.transactionId ?? undefined,
+          type: input.type,
+          title: input.title,
+          body: input.body ?? undefined,
+          metadata: input.metadata,
+        },
+        include: notificationInclude,
+      });
+      return this.redactRatingNotification(notification);
+    } catch (error) {
+      if (
+        input.eventKey &&
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        const receipt = await this.prisma.alertEvent.findUnique({
+          where: { userId_key: { userId: input.userId, key: input.eventKey } },
+          include: { notification: { include: notificationInclude } },
+        });
+        if (receipt)
+          return receipt.notification
+            ? this.redactRatingNotification(receipt.notification)
+            : null;
+      }
+      throw error;
+    }
   }
 
   async create(input: CreateNotificationInput) {
@@ -211,9 +253,10 @@ export class NotificationsService {
       return [];
     }
 
-    return Promise.all(
+    const alerts = await Promise.all(
       recipientIds.map((recipientId) =>
         this.createNotification({
+          eventKey: 'message:' + input.messageId,
           userId: recipientId,
           actorId: input.actorId,
           listingId: input.listingId,
@@ -234,6 +277,30 @@ export class NotificationsService {
         }),
       ),
     );
+    if (
+      input.sellerId &&
+      recipientIds.includes(input.sellerId) &&
+      input.messageType &&
+      (
+        [
+          MessageType.TEXT,
+          MessageType.IMAGE,
+          MessageType.FILE,
+          MessageType.OFFER,
+        ] as MessageType[]
+      ).includes(input.messageType)
+    ) {
+      const offer = input.messageType === MessageType.OFFER;
+      void sendWhatsApp(
+        this.prisma,
+        input.sellerId,
+        offer ? 'offer' : 'lead',
+        offer ? input.messageId : input.conversationId,
+      ).catch(() =>
+        this.logger.warn('Could not deliver WhatsApp seller alert'),
+      );
+    }
+    return alerts;
   }
 
   async notifyListingStatusChanged(input: NotifyListingStatusChangedInput) {
@@ -241,6 +308,14 @@ export class NotificationsService {
       userId: input.userId,
       actorId: input.actorId,
       listingId: input.listingId,
+      eventKey:
+        input.version &&
+        [
+          'listing',
+          input.listingId,
+          input.status,
+          input.version.toISOString(),
+        ].join(':'),
       type: NotificationType.LISTING,
       title: this.getListingStatusTitle(input.status),
       body:
@@ -249,7 +324,10 @@ export class NotificationsService {
           ? `${input.listingTitle} was approved. It stays private until payment is confirmed.`
           : `${input.listingTitle} is now ${input.status.toLowerCase()}.`),
       metadata: {
-        deepLink: input.status === ListingStatus.ACTIVE ? `/listings/${input.listingId}` : '/my-listings',
+        deepLink:
+          input.status === ListingStatus.ACTIVE
+            ? `/listings/${input.listingId}`
+            : '/my-listings',
         status: input.status,
         ...input.metadata,
       },
@@ -262,6 +340,11 @@ export class NotificationsService {
       actorId: input.actorId,
       listingId: input.listingId,
       transactionId: input.transactionId,
+      eventKey:
+        'boost:active:' +
+        (input.boostId ??
+          input.transactionId ??
+          input.listingId + ':' + input.startsAt.toISOString()),
       type: NotificationType.BOOST,
       title: 'Boost activated',
       body: `${input.listingTitle} is boosted until ${this.formatNotificationDate(
@@ -292,6 +375,7 @@ export class NotificationsService {
       listingId: input.listingId,
       transactionId: input.transactionId,
       type: NotificationType.TRANSACTION,
+      eventKey: 'payment:' + input.transactionId + ':' + input.status,
       title: this.getTransactionStatusTitle(input.status),
       body: this.getTransactionStatusBody(input),
       metadata: {
@@ -312,6 +396,7 @@ export class NotificationsService {
       listingId: input.listingId,
       transactionId: input.transactionId,
       type: NotificationType.TRANSACTION,
+      eventKey: 'payment:' + input.transactionId + ':PENDING',
       title: 'Payment request created',
       body: this.getPaymentRequestBody(input),
       metadata: {
@@ -332,40 +417,68 @@ export class NotificationsService {
       userId: input.userId,
       actorId: input.actorId,
       listingId: input.listingId,
+      eventKey: input.ratingId
+        ? 'rating:' +
+          input.ratingId +
+          ':' +
+          (input.version?.toISOString() ?? input.updated)
+        : undefined,
       type: NotificationType.RATING,
       title: input.updated
         ? 'Customer feedback updated'
         : 'New customer feedback',
       body: 'Seller feedback was updated. Approved feedback is available on the seller profile.',
-      metadata: { deepLink: '/my-listings', ratingId: input.ratingId },
+      metadata: {
+        deepLink: '/my-listings#seller-feedback',
+        ratingId: input.ratingId,
+      },
     });
   }
 
   async notifySellerAccountDecision(input: NotifySellerAccountDecisionInput) {
-    if (input.previousTier === input.nextTier) {
+    const profileStatus = input.metadata?.sellerProfileStatus;
+    const status =
+      typeof profileStatus === 'string' ? profileStatus : undefined;
+    if (!status && input.previousTier === input.nextTier) {
       return null;
     }
 
-    const approved =
-      input.previousTier === SellerPriorityTier.NONE &&
-      input.nextTier !== SellerPriorityTier.NONE;
-    const rejected =
-      input.previousTier !== SellerPriorityTier.NONE &&
-      input.nextTier === SellerPriorityTier.NONE;
+    const approved = status
+      ? status === 'APPROVED'
+      : input.previousTier === SellerPriorityTier.NONE &&
+        input.nextTier !== SellerPriorityTier.NONE;
+    const rejected = status
+      ? status === 'REJECTED'
+      : input.previousTier !== SellerPriorityTier.NONE &&
+        input.nextTier === SellerPriorityTier.NONE;
 
     return this.createNotification({
       userId: input.userId,
       actorId: input.actorId,
       type: NotificationType.SYSTEM,
-      title: approved
-        ? 'Seller account approved'
-        : rejected
-          ? 'Seller account rejected'
-          : 'Seller account status updated',
-      body: this.getSellerAccountDecisionBody(input.nextTier, {
-        approved,
-        rejected,
-      }),
+      eventKey:
+        input.version &&
+        'seller:' +
+          input.version.toISOString() +
+          ':' +
+          (status ?? input.nextTier),
+      title:
+        status === 'SUSPENDED'
+          ? 'Seller account suspended'
+          : approved
+            ? 'Seller account approved'
+            : rejected
+              ? 'Seller account rejected'
+              : 'Seller account status updated',
+      body:
+        status === 'SUSPENDED'
+          ? 'Your seller account has been suspended. Check your profile for next steps.'
+          : approved && input.nextTier === SellerPriorityTier.NONE
+            ? 'Your seller account has been approved.'
+            : this.getSellerAccountDecisionBody(input.nextTier, {
+                approved,
+                rejected,
+              }),
       metadata: {
         deepLink: '/profile',
         previousTier: input.previousTier,
@@ -387,16 +500,110 @@ export class NotificationsService {
       actorId: input.actorId,
       transactionId: input.transactionId,
       type: NotificationType.TRANSACTION,
+      eventKey: input.transactionId
+        ? 'payment:' + input.transactionId + ':SUCCEEDED'
+        : 'wallet:' + input.ledgerId,
       title: 'Wallet topped up',
       body: `${amount} was added to your wallet. New balance: ${balanceAfter}.`,
       metadata: {
-        deepLink: '/my-listings',
+        deepLink: '/wallet',
         walletId: input.walletId,
         walletLedgerId: input.ledgerId,
         amount: String(input.amount),
         currency: input.currency ?? 'AED',
         balanceAfter: String(input.balanceAfter),
         note: input.note ?? null,
+      },
+    });
+  }
+
+  async publishPriceDrop(listingId: string) {
+    const snapshot = await this.prisma.listingAlertPrice.findUnique({
+      where: { listingId },
+    });
+    if (!snapshot) return;
+    const listing = await this.prisma.listing.findFirst({
+      where: {
+        id: listingId,
+        ...publicListingWhere(),
+        seller: { deactivatedAt: null },
+      },
+      select: {
+        price: true,
+        currency: true,
+        title: true,
+        sellerId: true,
+        updatedAt: true,
+      },
+    });
+    if (!listing) return;
+    if (
+      listing.currency === snapshot.currency &&
+      listing.price.lt(snapshot.price)
+    ) {
+      const saved = await this.prisma.savedListing.findMany({
+        where: {
+          listingId,
+          userId: { not: listing.sellerId },
+          createdAt: { lte: listing.updatedAt },
+          user: {
+            deactivatedAt: null,
+            NOT: { alertPreferences: { is: { priceDrops: false } } },
+          },
+        },
+        select: { userId: true },
+      });
+      for (const { userId } of saved) {
+        await this.createNotification({
+          userId,
+          listingId,
+          type: 'LISTING',
+          title: 'Saved listing price dropped',
+          eventKey:
+            'price:' + listingId + ':' + listing.updatedAt.toISOString(),
+          body:
+            listing.title +
+            ' is now ' +
+            this.formatPaymentAmount(listing.price, listing.currency) +
+            '.',
+          metadata: {
+            deepLink: '/listings/' + listingId,
+            previousPrice: snapshot.price.toFixed(2),
+            price: listing.price.toFixed(2),
+            currency: listing.currency,
+          },
+        });
+      }
+    }
+    await this.prisma.listingAlertPrice.deleteMany({
+      where: {
+        listingId,
+        price: snapshot.price,
+        currency: snapshot.currency,
+        listing: { status: 'ACTIVE', updatedAt: listing.updatedAt },
+      },
+    });
+  }
+
+  async notifyBoostEnded(row: {
+    id: string;
+    listingId: string;
+    purchaserId: string;
+    status: string;
+    transactionId: string | null;
+  }) {
+    return this.createNotification({
+      userId: row.purchaserId,
+      listingId: row.listingId,
+      transactionId: row.transactionId,
+      type: 'BOOST',
+      title: row.status === 'CANCELLED' ? 'Boost cancelled' : 'Boost expired',
+      body: 'Check your listing and promotion history.',
+      eventKey: 'boost:end:' + row.id,
+      metadata: {
+        deepLink: '/boosts/' + row.id + '/checkout',
+        boostId: row.id,
+        status: row.status,
       },
     });
   }
@@ -525,6 +732,11 @@ export class NotificationsService {
         return 'Listing rejected';
       case ListingStatus.PENDING:
         return 'Listing submitted for review';
+      case ListingStatus.PAUSED:
+        return 'Listing paused';
+      case ListingStatus.EXPIRED:
+        return 'Listing expired';
+      case ListingStatus.REMOVED:
       case ListingStatus.DELETED:
         return 'Listing removed';
       case ListingStatus.DRAFT:
@@ -567,7 +779,7 @@ export class NotificationsService {
       ...notification,
       body: 'Seller feedback was updated. Approved feedback is available on the seller profile.',
       metadata: {
-        deepLink: '/my-listings',
+        deepLink: '/my-listings#seller-feedback',
         ratingId:
           typeof metadata.ratingId === 'string' ? metadata.ratingId : null,
       },
@@ -610,6 +822,12 @@ export class NotificationsService {
   private getTransactionStatusDeepLink(
     input: NotifyTransactionStatusChangedInput,
   ) {
+    if (input.type === TransactionType.WALLET_TOP_UP) return '/wallet';
+    if (
+      input.status !== TransactionStatus.SUCCEEDED &&
+      input.type === TransactionType.LISTING_FEE
+    )
+      return '/transactions?type=LISTING_FEE';
     if (input.boostId) {
       const params = new URLSearchParams({
         status: input.status,
@@ -648,6 +866,7 @@ export class NotificationsService {
   }
 
   private getPaymentRequestDeepLink(input: NotifyPaymentRequestedInput) {
+    if (input.type === TransactionType.WALLET_TOP_UP) return '/wallet';
     if (input.boostId) {
       const params = new URLSearchParams({
         status: TransactionStatus.PENDING,
@@ -667,10 +886,6 @@ export class NotificationsService {
         status: TransactionStatus.PENDING,
         transactionId: input.transactionId,
       });
-
-      if (input.providerRef) {
-        params.set('providerRef', input.providerRef);
-      }
 
       return `/listings/${input.listingId}/checkout?${params.toString()}`;
     }

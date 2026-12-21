@@ -1,3 +1,4 @@
+import { hasAdminPermission } from '../common/admin-permissions';
 import {
   BadRequestException,
   ForbiddenException,
@@ -326,7 +327,7 @@ export class MediaService {
     }
 
     if (
-      actor.role?.toUpperCase() === 'ADMIN' ||
+      hasAdminPermission(actor.role, 'LISTINGS_MODERATE') ||
       listing.sellerId === actor.id
     ) {
       return;
