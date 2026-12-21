@@ -55,6 +55,7 @@ describe('BoostsService', () => {
     completeBoostPaymentForActor: jest.Mock;
   };
   let notifications: {
+    notifyTransactionStatusChanged: jest.Mock;
     notifyBoostActivated: jest.Mock;
   };
   let sellerProfilesService: {
@@ -186,6 +187,7 @@ describe('BoostsService', () => {
         .mockResolvedValue({ id: 'boost-1', status: BoostStatus.ACTIVE }),
     };
     notifications = {
+      notifyTransactionStatusChanged: jest.fn().mockResolvedValue({}),
       notifyBoostActivated: jest.fn().mockResolvedValue({
         id: 'notification-1',
       }),
@@ -411,6 +413,14 @@ describe('BoostsService', () => {
           status: BoostStatus.ACTIVE,
           transactionId: 'transaction-1',
         }),
+      }),
+    );
+    expect(notifications.notifyTransactionStatusChanged).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'seller-1',
+        type: 'BOOST_PURCHASE',
+        status: 'SUCCEEDED',
+        provider: 'wallet',
       }),
     );
     expect(notifications.notifyBoostActivated).toHaveBeenCalledWith(

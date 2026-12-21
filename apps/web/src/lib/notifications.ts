@@ -63,7 +63,11 @@ export type MarketplaceNotification = {
 export function getNotificationDeepLink(notification: MarketplaceNotification) {
   const deepLink = notification.metadata?.deepLink;
 
-  if (typeof deepLink === "string" && deepLink.startsWith("/")) {
+  if (
+    typeof deepLink === "string" &&
+    /^\/(?![\/\\])/.test(deepLink) &&
+    !/[\r\n\t]/.test(deepLink)
+  ) {
     return deepLink;
   }
 

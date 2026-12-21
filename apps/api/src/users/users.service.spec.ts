@@ -107,6 +107,7 @@ describe('UsersService', () => {
     expect(notifications.notifySellerAccountDecision).toHaveBeenCalledWith({
       userId: 'seller-1',
       actorId: 'admin-1',
+      version: expect.any(Date),
       previousTier: SellerPriorityTier.NONE,
       nextTier: SellerPriorityTier.AUTHORIZED,
     });

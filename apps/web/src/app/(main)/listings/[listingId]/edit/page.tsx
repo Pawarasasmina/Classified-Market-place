@@ -1,6 +1,6 @@
 import { notFound, redirect } from "next/navigation";
 import { ListingForm } from "@/components/marketplace/listing-form";
-import { normalizeRole } from "@/lib/admin-permissions";
+import { hasAdminPermission } from "@/lib/admin-permissions";
 import { requireSessionContext } from "@/lib/auth-dal";
 import { fetchCategories, fetchMyListing } from "@/lib/marketplace-api";
 
@@ -16,11 +16,11 @@ export default async function EditListingPage(props: EditListingPageProps) {
     fetchMyListing(accessToken, listingId),
   ]);
 
-  if (!listing) {
+  if (!listing || ["Removed", "Sold", "Deleted"].includes(listing.status) || (listing.status === "Draft" && listing.sellerId !== user.id)) {
     notFound();
   }
 
-  if (listing.sellerId !== user.id && normalizeRole(user.role) !== "ADMIN") {
+  if (listing.sellerId !== user.id && !hasAdminPermission(user.role, "LISTINGS_MODERATE")) {
     redirect("/my-listings");
   }
 

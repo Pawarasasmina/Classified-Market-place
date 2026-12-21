@@ -1,7 +1,9 @@
 import Link from "next/link";
+import { hasAdminPermission } from "@/lib/admin-permissions";
 import { listingActions } from "@/lib/listing-moderation";
 import {
   moderateListingAction,
+  moderateSelectedListingsAction,
 } from "@/app/(main)/actions";
 import {
   AdminActionFeedback,
@@ -78,7 +80,9 @@ function buildReturnTo(searchParams: Awaited<AdminListingsPageProps["searchParam
 
 export default async function AdminListingsPage(props: AdminListingsPageProps) {
   const searchParams = await props.searchParams;
-  const { accessToken } = await requireSessionContext("/admin/listings");
+  const { accessToken, user } = await requireSessionContext("/admin/listings");
+  const canModerate = hasAdminPermission(user.role, "LISTINGS_MODERATE");
+  const canPrioritize = hasAdminPermission(user.role, "LISTINGS_PRIORITY");
   const listings = await fetchAdminListings(accessToken, { take: 1000 });
   const query = searchParams.q?.trim() ?? "";
   const status = listingStatusFilters.includes(
@@ -113,6 +117,7 @@ export default async function AdminListingsPage(props: AdminListingsPageProps) {
     pageSize: pagination.pageSize,
   };
   const returnTo = buildReturnTo(searchParams);
+  const tableKey = returnTo + paginatedListings.map(item => item.id + item.status).join(",");
 
   return (
     <div className="page admin-dashboard grid gap-6">
@@ -167,8 +172,10 @@ export default async function AdminListingsPage(props: AdminListingsPageProps) {
         warningStatuses={["importedPartial"]}
       />
 
-      <AdminListingBulkTools listings={listings} returnTo={returnTo} />
-      <DeleteAllListingsDialog returnTo={returnTo} />
+      {canModerate && <>
+        <AdminListingBulkTools listings={listings} returnTo={returnTo} />
+        <DeleteAllListingsDialog returnTo={returnTo} />
+      </>}
 
       <form className="panel admin-filter-bar grid gap-3 md:grid-cols-[1.5fr_1fr_auto] md:items-end">
         <label className="grid gap-2 text-sm font-bold">
@@ -197,11 +204,14 @@ export default async function AdminListingsPage(props: AdminListingsPageProps) {
       </form>
 
       <AdminTableEnhancer
+        key={"tools-" + tableKey}
         tableId="admin-listings-table"
+        listingAction={canModerate ? moderateSelectedListingsAction : undefined}
+        returnTo={returnTo}
         copyLabel="listing IDs"
         stickyActions
       />
-      <div className="admin-table-wrap">
+      <div key={"rows-" + tableKey} className="admin-table-wrap">
         <table id="admin-listings-table" className="admin-table">
           <thead>
             <tr>
@@ -217,7 +227,7 @@ export default async function AdminListingsPage(props: AdminListingsPageProps) {
           <tbody>
             {paginatedListings.map((listing) => {
               const currentStatus = listing.status.toUpperCase();
-              const actions = listingActions(listing.status);
+              const actions = canModerate ? listingActions(listing.status) : [];
 
               return (
                 <tr key={listing.id} data-row-id={listing.id}>
@@ -282,7 +292,7 @@ export default async function AdminListingsPage(props: AdminListingsPageProps) {
                               ? `Score ${listing.adminPriorityScore}`
                               : "Standard"}
                       </summary>
-                      <form
+                      {canPrioritize && <form
                         action={updateListingPriorityOverrideAction}
                         className="grid min-w-[14rem] gap-2"
                       >
@@ -342,7 +352,7 @@ export default async function AdminListingsPage(props: AdminListingsPageProps) {
                         >
                           Save priority
                         </AdminSubmitButton>
-                      </form>
+                      </form>}
                     </details>
                   </td>
                   <td data-label="Boost">
@@ -359,6 +369,9 @@ export default async function AdminListingsPage(props: AdminListingsPageProps) {
                   </td>
                   <td data-label="Actions">
                     <div className="admin-row-actions-grid">
+                      {canModerate && !["Draft", "Removed", "Deleted", "Sold"].includes(listing.status) && (
+                        <Link href={`/listings/${listing.id}/edit`} className="admin-table-action">Edit for review</Link>
+                      )}
                       {actions.map((status) => (
                         <form key={status} action={moderateListingAction} className="grid gap-2">
                           <input type="hidden" name="listingId" value={listing.id} />

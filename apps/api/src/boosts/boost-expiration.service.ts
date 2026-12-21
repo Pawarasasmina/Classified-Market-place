@@ -20,6 +20,14 @@ import {
   isPrismaConnectionError,
 } from '../prisma/prisma-errors';
 
+const closedBoostSelect = {
+  id: true,
+  listingId: true,
+  purchaserId: true,
+  status: true,
+  transactionId: true,
+} as const;
+
 const defaultSweepIntervalMs = 60_000;
 
 function getSweepIntervalMs() {
@@ -80,7 +88,7 @@ export class BoostExpirationService implements OnModuleInit, OnModuleDestroy {
                 ],
               },
           data: { status: 'EXPIRED', ...(manualId ? { endsAt: now } : {}) },
-          select: { listingId: true },
+          select: closedBoostSelect,
         });
         if (manualId && !ended.length)
           throw new BadRequestException(
@@ -94,7 +102,7 @@ export class BoostExpirationService implements OnModuleInit, OnModuleDestroy {
             },
           },
           data: { status: 'CANCELLED' },
-          select: { listingId: true },
+          select: closedBoostSelect,
         });
         const due = await tx.boost.findMany({
           where: {
@@ -128,11 +136,18 @@ export class BoostExpirationService implements OnModuleInit, OnModuleDestroy {
           (row) => row.listingId,
         );
         await syncBoosts(tx, ids, now);
-        return { count: ended.length, ids, activated };
+        return { count: ended.length, ids, activated, closed: [...ended, ...cancelled] };
       },
       { timeout: 30000 },
     );
     await indexBoosts(this.indexer, result.ids);
+    for (const row of result.closed) {
+      try {
+        await this.notifications?.notifyBoostEnded(row);
+      } catch {
+        this.logger.warn('Could not notify seller for boost ' + row.id);
+      }
+    }
     for (const row of result.activated) {
       const payment = row.transaction!;
       try {

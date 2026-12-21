@@ -35,6 +35,9 @@ describe('Listings normal-user posting (e2e)', () => {
   const indexListing = jest.fn();
   const getSellerListingPolicy = jest.fn();
   let prisma: {
+    $queryRaw: jest.Mock;
+    $transaction: jest.Mock;
+    transaction: { updateMany: jest.Mock };
     marketplaceSetting: { upsert: jest.Mock };
     sellerRating: { groupBy: jest.Mock };
     category: {
@@ -64,6 +67,11 @@ describe('Listings normal-user posting (e2e)', () => {
     getSellerListingPolicy.mockReset();
     indexListing.mockReset().mockResolvedValue(undefined);
     prisma = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      $transaction: jest.fn((work: (tx: unknown) => Promise<unknown>) =>
+        work(prisma),
+      ),
+      transaction: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
       marketplaceSetting: { upsert: jest.fn() },
       sellerRating: { groupBy: jest.fn().mockResolvedValue([]) },
       category: {

@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 
 type AdminTableEnhancerProps = {
+  listingAction?: (data: FormData) => Promise<void>;
+  returnTo?: string;
   copyLabel?: string;
   enableCopyIds?: boolean;
   enableSelection?: boolean;
@@ -92,6 +94,8 @@ export function CopyIdButton({
 }
 
 export function AdminTableEnhancer({
+  listingAction,
+  returnTo,
   copyLabel = "IDs",
   enableCopyIds = true,
   enableSelection = true,
@@ -338,6 +342,23 @@ export function AdminTableEnhancer({
       {enableSelection ? (
         <div className="admin-table-bulk-actions">
           <span>{selectedSummary}</span>
+          {listingAction && selectedIds.length > 0 && (
+            <form action={listingAction} className="flex flex-wrap items-center gap-2"
+              onSubmit={event => {
+                if (!window.confirm("Apply this decision to " + selectedIds.length + " selected listings? Each eligible listing is processed separately.")) event.preventDefault();
+              }}>
+              <input type="hidden" name="returnTo" value={returnTo} />
+              {selectedIds.map(id => <input key={id} type="hidden" name="listingId" value={id} />)}
+              <select name="status" required defaultValue="" aria-label="Bulk listing action" className="surface-input text-sm">
+                <option value="" disabled>Choose action</option>
+                <option value="ACTIVE">Approve pending</option>
+                <option value="REJECTED">Reject pending</option>
+                <option value="PAUSED">Pause active</option>
+              </select>
+              <input className="surface-input text-sm" name="reason" aria-label="Rejection reason" placeholder="Rejection reason" maxLength={500} />
+              <button disabled={selectedIds.length > 50} type="submit">{selectedIds.length > 50 ? "Select up to 50" : "Apply to selected"}</button>
+            </form>
+          )}
           <button
             type="button"
             disabled={selectedIds.length === 0}

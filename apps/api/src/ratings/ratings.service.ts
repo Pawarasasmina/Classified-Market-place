@@ -313,6 +313,7 @@ export class RatingsService {
           userId: listing.sellerId,
           actorId: actor.id,
           ratingId: rating.id,
+          version: rating.updatedAt,
           listingId,
           listingTitle: listing.title,
           stars: dto.stars,

@@ -1,7 +1,8 @@
 "use client";
 
+import { notifyReadChange, useNotificationSync } from "@/lib/notification-sync";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useState, useRef, useCallback, useEffect } from "react";
 import {
   formatNotificationType,
   getNotificationDeepLink,
@@ -64,7 +65,48 @@ export function NotificationsWorkspace({
     filter === "unread"
       ? notifications.filter((notification) => !notification.readAt)
       : notifications;
-  const cursor = notifications.at(-1)?.id;
+  const revision = useRef(0);
+  const [pages, setPages] = useState(1);
+  const [more, setMore] = useState(initialNotifications.length === 25);
+  const [error, setError] = useState("");
+  const refresh = useCallback(async () => {
+    const version = ++revision.current;
+    const items: MarketplaceNotification[] = [];
+    try {
+      let hasMore = false;
+      for (let page = 0; page < pages; page++) {
+        const params = new URLSearchParams({ take: "25" });
+        if (filter === "unread") params.set("unread", "true");
+        const cursor = items.at(-1)?.id;
+        if (cursor) params.set("cursor", cursor);
+        const batch = await notificationRequest<MarketplaceNotification[]>(
+          apiBaseUrl,
+          accessToken,
+          "/notifications?" + params,
+        );
+        if (version !== revision.current) return;
+        items.push(...batch);
+        hasMore = batch.length === 25;
+        if (!hasMore) break;
+      }
+      const { count } = await notificationRequest<{ count: number }>(
+        apiBaseUrl,
+        accessToken,
+        "/notifications/unread-count",
+      );
+      if (version !== revision.current) return;
+      setNotifications(items);
+      setUnreadCount(count);
+      setMore(hasMore);
+      setError("");
+    } catch {
+      if (version === revision.current)
+        setError("Could not refresh alerts. Please retry.");
+    } finally {
+      if (version === revision.current) setLoadingMore(false);
+    }
+  }, [apiBaseUrl, accessToken, filter, pages]);
+  useNotificationSync(refresh);
 
   async function markRead(notification: MarketplaceNotification, read = true) {
     setBusyId(notification.id);
@@ -92,6 +134,10 @@ export function NotificationsWorkspace({
 
         return value;
       });
+      notifyReadChange();
+    } catch {
+      setError("Could not update this notification.");
+      return false;
     } finally {
       setBusyId(null);
     }
@@ -112,6 +158,7 @@ export function NotificationsWorkspace({
       items.map((item) => ({ ...item, readAt: item.readAt ?? readAt })),
     );
     setUnreadCount(0);
+    notifyReadChange();
   }
 
   async function remove(notification: MarketplaceNotification) {
@@ -131,35 +178,22 @@ export function NotificationsWorkspace({
       if (!notification.readAt) {
         setUnreadCount((value) => Math.max(0, value - 1));
       }
+      notifyReadChange();
+    } catch {
+      setError("Could not delete this notification.");
     } finally {
       setBusyId(null);
     }
   }
 
-  async function loadMore() {
-    if (!cursor) {
-      return;
-    }
-
+  function loadMore() {
     setLoadingMore(true);
-    try {
-      const more = await notificationRequest<MarketplaceNotification[]>(
-        apiBaseUrl,
-        accessToken,
-        `/notifications?take=25&cursor=${encodeURIComponent(cursor)}`,
-      );
-      setNotifications((items) => {
-        const knownIds = new Set(items.map((item) => item.id));
-        return [...items, ...more.filter((item) => !knownIds.has(item.id))];
-      });
-    } finally {
-      setLoadingMore(false);
-    }
+    setPages((value) => value + 1);
   }
 
   async function openNotification(notification: MarketplaceNotification) {
     if (!notification.readAt) {
-      await markRead(notification, true);
+      if ((await markRead(notification, true)) === false) return;
     }
 
     router.push(getNotificationDeepLink(notification));
@@ -171,12 +205,16 @@ export function NotificationsWorkspace({
         <p className="section-eyebrow">Inbox</p>
         <h1 className="mt-2 text-2xl font-black">Notifications</h1>
         <p className="mt-3 text-sm leading-6 text-[var(--muted)]">
-          Track listing moderation, ratings, offers, messages, and boost updates.
+          Track listing moderation, ratings, offers, messages, and boost
+          updates.
         </p>
         <div className="mt-5 grid grid-cols-2 gap-2">
           <button
             type="button"
-            onClick={() => setFilter("all")}
+            onClick={() => {
+              setPages(1);
+              setFilter("all");
+            }}
             className={`rounded-md px-3 py-2 text-sm font-black ${
               filter === "all" ? "action-primary" : "action-secondary"
             }`}
@@ -185,7 +223,10 @@ export function NotificationsWorkspace({
           </button>
           <button
             type="button"
-            onClick={() => setFilter("unread")}
+            onClick={() => {
+              setPages(1);
+              setFilter("unread");
+            }}
             className={`rounded-md px-3 py-2 text-sm font-black ${
               filter === "unread" ? "action-primary" : "action-secondary"
             }`}
@@ -196,7 +237,11 @@ export function NotificationsWorkspace({
         <button
           type="button"
           disabled={!unreadCount}
-          onClick={() => void markAllRead()}
+          onClick={() =>
+            void markAllRead().catch(() =>
+              setError("Could not mark all as read."),
+            )
+          }
           className="mt-3 w-full action-secondary px-3 py-2 text-sm font-black disabled:cursor-not-allowed disabled:opacity-50"
         >
           Mark all read
@@ -204,9 +249,15 @@ export function NotificationsWorkspace({
         <p className="mt-3 text-xs font-bold uppercase tracking-wide text-[var(--muted)]">
           {unreadCount} unread
         </p>
+        <AlertSettings accessToken={accessToken} apiBaseUrl={apiBaseUrl} />
       </aside>
 
       <section className="grid gap-3">
+        {error && (
+          <p role="alert">
+            {error} <button onClick={() => void refresh()}>Retry</button>
+          </p>
+        )}
         {visibleNotifications.length ? (
           visibleNotifications.map((notification) => (
             <article
@@ -269,13 +320,13 @@ export function NotificationsWorkspace({
           <div className="panel py-12 text-center">
             <h2 className="text-xl font-black">No notifications here</h2>
             <p className="mt-2 text-sm text-[var(--muted)]">
-              New messages, seller ratings, listing reviews, and boosts will appear
-              here.
+              New messages, seller ratings, listing reviews, and boosts will
+              appear here.
             </p>
           </div>
         )}
 
-        {cursor && filter === "all" ? (
+        {more ? (
           <button
             type="button"
             disabled={loadingMore}
@@ -287,5 +338,122 @@ export function NotificationsWorkspace({
         ) : null}
       </section>
     </div>
+  );
+}
+
+type Settings = {
+  priceDrops: boolean;
+  expiry: boolean;
+  whatsappLeads: boolean;
+  whatsappOffers: boolean;
+  canLead: boolean;
+  canOffer: boolean;
+};
+
+function AlertSettings({
+  accessToken,
+  apiBaseUrl,
+}: Pick<NotificationsWorkspaceProps, "accessToken" | "apiBaseUrl">) {
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void notificationRequest<Settings>(
+      apiBaseUrl,
+      accessToken,
+      "/notifications/preferences",
+    )
+      .then((data) => {
+        if (active) setSettings(data);
+      })
+      .catch(() => {
+        if (active) setMessage("Alert settings are unavailable.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [accessToken, apiBaseUrl]);
+  async function save() {
+    if (!settings) return;
+    const { priceDrops, expiry, whatsappLeads, whatsappOffers } = settings;
+    setBusy(true);
+    try {
+      setSettings(
+        await notificationRequest<Settings>(
+          apiBaseUrl,
+          accessToken,
+          "/notifications/preferences",
+          {
+            method: "PATCH",
+            body: JSON.stringify({
+              priceDrops,
+              expiry,
+              whatsappLeads,
+              whatsappOffers,
+            }),
+          },
+        ),
+      );
+      setMessage("Settings saved.");
+    } catch {
+      setMessage("Could not save settings. Please retry.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <fieldset
+      disabled={busy}
+      className="mt-6 grid gap-3 border-t border-[var(--line)] pt-4 text-sm"
+    >
+      <legend className="font-black">Alert settings</legend>
+      {settings && (
+        <>
+          {(
+            ["priceDrops", "expiry", "whatsappLeads", "whatsappOffers"] as const
+          ).map((key) => {
+            const disabled =
+              (key === "whatsappLeads" && !settings.canLead) ||
+              (key === "whatsappOffers" && !settings.canOffer);
+            return (
+              <label key={key} className="flex items-start gap-2">
+                <input
+                  type="checkbox"
+                  className="mt-1"
+                  checked={settings[key]}
+                  disabled={disabled && !settings[key]}
+                  onChange={(e) => {
+                    setSettings({ ...settings, [key]: e.target.checked });
+                    setMessage("");
+                  }}
+                />
+                {
+                  {
+                    priceDrops: "Saved listing price drops",
+                    expiry: "24-hour listing and boost reminders",
+                    whatsappLeads: "WhatsApp buyer enquiries",
+                    whatsappOffers: "WhatsApp offers",
+                  }[key]
+                }
+              </label>
+            );
+          })}
+          <p className="text-xs leading-5 text-[var(--muted)]">
+            Select WhatsApp alerts to receive them on your verified number.
+            Uncheck to opt out. Unavailable options require a verified number
+            and an approved template.
+          </p>
+          <button
+            className="action-secondary px-3 py-2 font-bold"
+            type="button"
+            onClick={() => void save()}
+          >
+            Save settings
+          </button>
+        </>
+      )}
+      {message && <p role="status">{message}</p>}
+    </fieldset>
   );
 }

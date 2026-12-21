@@ -1,3 +1,4 @@
+import { hasAdminPermission } from '../common/admin-permissions';
 import {
   cancelListingPaymentRequests,
   refundListingWalletCharges,
@@ -11,6 +12,7 @@ import {
   Logger,
   NotFoundException,
   OnModuleInit,
+  OnModuleDestroy,
   Optional,
 } from '@nestjs/common';
 import {
@@ -62,6 +64,7 @@ type ActingUser = {
 };
 
 type ListingCategory = {
+  isActive: boolean;
   id: string;
   slug: string;
   listingExpiryDays: number;
@@ -919,7 +922,8 @@ function withoutRankingTransactions(listing: RankedListingWithIncludes) {
 }
 
 @Injectable()
-export class ListingsService implements OnModuleInit {
+export class ListingsService implements OnModuleInit, OnModuleDestroy {
+  private expiryTimer?: ReturnType<typeof setInterval>;
   private readonly logger = new Logger(ListingsService.name);
   private lastListingExpirySweepAt = 0;
   private listingExpirySweepPromise: Promise<void> | null = null;
@@ -1036,15 +1040,28 @@ export class ListingsService implements OnModuleInit {
     const expired = await this.prisma.listing.updateManyAndReturn({
       where: { status: ListingStatus.ACTIVE, expiresAt: { lte: now } },
       data: { status: ListingStatus.EXPIRED },
-      select: { id: true },
+      select: { id: true, sellerId: true, title: true, updatedAt: true },
     });
     for (let i = 0; i < expired.length; i += 10) {
       await Promise.all(
         expired
           .slice(i, i + 10)
-          .map(({ id }) =>
-            this.deleteListingSearchProjection(id, 'expiration'),
-          ),
+          .map(async ({ id, sellerId, title, updatedAt }) => {
+            await this.deleteListingSearchProjection(id, 'expiration');
+            try {
+              await this.notifications?.notifyListingStatusChanged({
+                userId: sellerId,
+                listingId: id,
+                listingTitle: title,
+                status: ListingStatus.EXPIRED,
+                version: updatedAt,
+              });
+            } catch {
+              this.logger.warn(
+                'Could not deliver listing expiry alert for ' + id,
+              );
+            }
+          }),
       );
     }
   }
@@ -1464,6 +1481,16 @@ export class ListingsService implements OnModuleInit {
     await this.seedMarketplaceSettings();
     await this.seedDefaultPriorityRules();
     await this.seedDefaults();
+    this.expiryTimer = setInterval(() => {
+      void this.expireDueListings().catch(() =>
+        this.logger.warn('Listing expiry sweep failed'),
+      );
+    }, 60000);
+    this.expiryTimer.unref();
+  }
+
+  onModuleDestroy() {
+    clearInterval(this.expiryTimer);
   }
 
   async seedDefaults() {
@@ -1474,7 +1501,14 @@ export class ListingsService implements OnModuleInit {
     }
 
     for (const seller of demoSellers) {
-      const passwordHash = await bcryptLib.hash(seller.password, 10);
+      const password =
+        process.env.TL_PREVIEW === 'true'
+          ? process.env[`TL_${seller.email.split('@')[0].toUpperCase()}_PASSWORD`]
+          : seller.password;
+      if (!password || (process.env.TL_PREVIEW === 'true' && password.length < 32)) {
+        throw new Error('Missing generated preview account password');
+      }
+      const passwordHash = await bcryptLib.hash(password, 10);
 
       await this.prisma.user.upsert({
         where: { email: seller.email },
@@ -1712,7 +1746,10 @@ export class ListingsService implements OnModuleInit {
     return listing;
   }
 
-  async bulkImport(user: { id: string }, dto: BulkImportListingsDto) {
+  async bulkImport(user: ActingUser, dto: BulkImportListingsDto) {
+    if (!hasAdminPermission(user.role, 'LISTINGS_MODERATE')) {
+      throw new ForbiddenException('Listing moderation permission required');
+    }
     const rows = dto.rows ?? [];
 
     if (!rows.length) {
@@ -1786,20 +1823,12 @@ export class ListingsService implements OnModuleInit {
           continue;
         }
 
-        if (row.listingId && !existing && dto.updateExisting) {
+        if (row.listingId && !existing) {
           throw new BadRequestException(
             `Listing "${row.listingId}" was not found for updating`,
           );
         }
 
-        if (
-          existing?.listingPaymentMode === ListingPaymentMode.PAID &&
-          existing.status !== ListingStatus.ACTIVE
-        ) {
-          throw new BadRequestException(
-            'Paid listings must be approved through the listing review flow',
-          );
-        }
         const category = categoriesBySlug.get(row.categorySlug.trim());
 
         if (!category) {
@@ -1828,95 +1857,105 @@ export class ListingsService implements OnModuleInit {
           );
         }
 
-        await this.requireSellerProfilesService().assertApprovedSeller(
-          seller.id,
-        );
-
-        const attributes = attributesForWrite(
-          category,
-          this.normalizeBulkImportAttributes(category, row.attributes),
-          existing,
-        );
-
-        await this.validateListingSubmission(category, attributes);
-
-        if (
-          existing?.listingPaymentMode === ListingPaymentMode.PAID &&
-          existing.status !== ListingStatus.ACTIVE
-        ) {
+        if (existing && seller.id !== existing.sellerId) {
           throw new BadRequestException(
-            'Paid listings must go through moderation',
+            'Bulk edits cannot transfer listing ownership.',
           );
         }
-        const lifecycle = this.getLifecycleDataForStatus(
-          ListingStatus.ACTIVE,
-          category,
-        );
-        const images = this.buildBulkImportImages(row.images);
-        const listingData: Prisma.ListingUncheckedCreateInput = {
+        const fields = {
           title: row.title.trim(),
           description: row.description.trim(),
-          price: new Prisma.Decimal(row.price),
-          currency: row.currency?.trim() || 'AED',
+          price: row.price,
+          currency: row.currency?.trim() || existing?.currency || 'AED',
           location: row.location.trim(),
-          status: ListingStatus.ACTIVE,
-          listingPaymentMode:
-            existing?.listingPaymentMode ?? ListingPaymentMode.FREE,
-          attributes: toJsonValue(attributes),
-          sellerId: seller.id,
-          categoryId: category.id,
-          paidPriorityEnabled: existing?.paidPriorityEnabled ?? false,
-          adminPriorityPromoted: existing?.adminPriorityPromoted ?? false,
-          adminPriorityPinned: existing?.adminPriorityPinned ?? false,
-          adminPriorityScore: existing?.adminPriorityScore ?? null,
-          adminPriorityStartsAt: existing?.adminPriorityStartsAt ?? null,
-          adminPriorityExpiresAt: existing?.adminPriorityExpiresAt ?? null,
-          reviewedById: user.id,
-          ...lifecycle,
+          categorySlug: category.slug,
+          attributes:
+            row.attributes === undefined
+              ? undefined
+              : this.normalizeBulkImportAttributes(category, row.attributes),
+          images: row.images,
         };
-
-        if (existing) {
-          const updatedListing = await this.prisma.listing.update({
-            where: { id: existing.id },
-            data: {
-              ...listingData,
-              images: {
-                deleteMany: {},
-                create: images.map((image) => ({
-                  url: image.url,
-                  altText: image.altText,
-                  sortOrder: image.sortOrder,
-                  isPrimary: image.isPrimary,
-                })),
-              },
-            },
-            include: listingInclude,
-          });
-          summary.updated += 1;
-          await this.synchronizeListingSearchProjection(
-            updatedListing,
-            'bulk import update',
-            existing.status,
+        if (!fields.title || !fields.description || !fields.location) {
+          throw new BadRequestException(
+            'Title, description and location are required.',
           );
+        }
+        if (existing) {
+          const afterCommit: Array<() => Promise<void>> = [];
+          await withSellerQuotaLock(this.prisma, seller.id, (tx) =>
+            this.updateWithQuota(
+              user,
+              existing.id,
+              fields,
+              tx,
+              afterCommit,
+              seller.id,
+              {
+                category,
+                updatedAt: existing.updatedAt,
+              },
+            ),
+          );
+          for (const effect of afterCommit) await effect();
+          summary.updated += 1;
           continue;
         }
 
-        const createdListing = await this.prisma.listing.create({
-          data: {
-            ...listingData,
-            images: images.length
-              ? {
-                  create: images.map((image) => ({
-                    url: image.url,
-                    altText: image.altText,
-                    sortOrder: image.sortOrder,
-                    isPrimary: image.isPrimary,
-                  })),
-                }
-              : undefined,
+        await this.requireSellerProfilesService().assertApprovedSeller(
+          seller.id,
+        );
+        const attributes = attributesForWrite(category, fields.attributes);
+        await this.validateListingSubmission(category, attributes);
+        const images = this.buildBulkImportImages(row.images);
+        const createdListing = await withSellerQuotaLock(
+          this.prisma,
+          seller.id,
+          async (tx) => {
+            const policy = await this.getListingQuotaPolicy(
+              seller.id,
+              category.id,
+            );
+            const mode = await this.resolveListingPaymentMode(
+              seller.id,
+              undefined,
+              policy,
+              tx,
+            );
+            const status =
+              mode === ListingPaymentMode.FREE
+                ? ListingStatus.ACTIVE
+                : ListingStatus.PENDING;
+            if (status === ListingStatus.ACTIVE) {
+              await this.assertActiveListingCapacity(tx, seller.id, policy);
+            } else {
+              await this.assertSellerListingCapacity(
+                seller.id,
+                policy,
+                undefined,
+                tx,
+              );
+            }
+            return tx.listing.create({
+              data: {
+                title: fields.title,
+                description: fields.description,
+                price: new Prisma.Decimal(fields.price),
+                currency: fields.currency,
+                location: fields.location,
+                status,
+                listingPaymentMode: mode,
+                attributes: toJsonValue(attributes),
+                sellerId: seller.id,
+                categoryId: category.id,
+                submittedAt: new Date(),
+                reviewedById: status === ListingStatus.ACTIVE ? user.id : null,
+                ...this.getLifecycleDataForStatus(status, category),
+                images: images.length ? { create: images } : undefined,
+              },
+              include: listingInclude,
+            });
           },
-          include: listingInclude,
-        });
+        );
         summary.created += 1;
         await this.synchronizeListingSearchProjection(
           createdListing,
@@ -2098,6 +2137,7 @@ export class ListingsService implements OnModuleInit {
         where: {
           sellerId: userId,
           status: ListingStatus.ACTIVE,
+          OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
           ...(policy.activeQuotaCategoryIds
             ? { categoryId: { in: policy.activeQuotaCategoryIds } }
             : {}),
@@ -2199,23 +2239,23 @@ export class ListingsService implements OnModuleInit {
     createListingDto: CreateListingDto,
   ) {
     const afterCommit: Array<() => Promise<void>> = [];
-    const listing = isAdminRole(user.role)
-      ? await this.publishDraftWithQuota(
-          user,
-          id,
-          createListingDto,
-          this.prisma,
-          afterCommit,
-        )
-      : await withSellerQuotaLock(this.prisma, user.id, (tx) =>
-          this.publishDraftWithQuota(
-            user,
-            id,
-            createListingDto,
-            tx,
-            afterCommit,
-          ),
-        );
+    const owner = isAdminRole(user.role)
+      ? await this.prisma.listing.findUnique({
+          where: { id },
+          select: { sellerId: true },
+        })
+      : null;
+    const sellerId = owner?.sellerId ?? user.id;
+    const listing = await withSellerQuotaLock(this.prisma, sellerId, (tx) =>
+      this.publishDraftWithQuota(
+        user,
+        id,
+        createListingDto,
+        tx,
+        afterCommit,
+        sellerId,
+      ),
+    );
     for (const effect of afterCommit) await effect();
     return {
       ...(await this.attachSellerRatingSummary(listing)),
@@ -2229,6 +2269,7 @@ export class ListingsService implements OnModuleInit {
     createListingDto: CreateListingDto,
     db: Prisma.TransactionClient,
     afterCommit: Array<() => Promise<void>>,
+    sellerId: string,
   ) {
     const listing = await db.listing.findUnique({
       where: { id },
@@ -2239,14 +2280,14 @@ export class ListingsService implements OnModuleInit {
       throw new NotFoundException('Listing not found');
     }
 
-    const isAdmin = isAdminRole(user.role);
+    const isAdmin = isAdminRole(user.role) && sellerId === user.id;
 
-    if (!isAdmin && listing.sellerId !== user.id) {
+    if (listing.sellerId !== sellerId) {
       throw new ForbiddenException('You can only publish your own drafts');
     }
 
     if (!isAdmin) {
-      await this.requireSellerProfilesService().assertApprovedSeller(user.id);
+      await this.requireSellerProfilesService().assertApprovedSeller(sellerId);
     }
 
     if (listing.status !== ListingStatus.DRAFT) {
@@ -2262,10 +2303,10 @@ export class ListingsService implements OnModuleInit {
     await this.validateListingSubmission(category, attributes);
     const quotaPolicy = isAdmin
       ? await this.getListingQuotaPolicy()
-      : await this.getListingQuotaPolicy(user.id, category.id);
+      : await this.getListingQuotaPolicy(sellerId, category.id);
     if (!isAdmin) {
       await this.assertSellerListingCapacity(
-        user.id,
+        sellerId,
         quotaPolicy,
         listing.id,
         db,
@@ -2279,7 +2320,7 @@ export class ListingsService implements OnModuleInit {
     const paymentMode = isAdmin
       ? (createListingDto.listingPaymentMode ?? listing.listingPaymentMode)
       : await this.resolveListingPaymentMode(
-          user.id,
+          sellerId,
           createListingDto.listingPaymentMode,
           quotaPolicy,
           db,
@@ -2303,13 +2344,17 @@ export class ListingsService implements OnModuleInit {
       ...this.getLifecycleDataForStatus(status, category),
       attributes: toJsonValue(attributes),
       categoryId: category.id,
-      images: {
-        deleteMany: {},
-        create: images?.map((image) => this.toListingImageCreate(image)) ?? [],
-      },
+      images:
+        images === undefined
+          ? undefined
+          : {
+              deleteMany: {},
+              create:
+                images?.map((image) => this.toListingImageCreate(image)) ?? [],
+            },
     };
     const updatedDraft = await db.listing.update({
-      where: { id, status: ListingStatus.DRAFT },
+      where: { id, status: ListingStatus.DRAFT, updatedAt: listing.updatedAt },
       data: updateData,
       include: listingInclude,
     });
@@ -2839,7 +2884,10 @@ export class ListingsService implements OnModuleInit {
       throw new NotFoundException('Listing not found');
     }
 
-    if (!isAdminRole(user.role) && listing.sellerId !== user.id) {
+    if (
+      !hasAdminPermission(user.role, 'LISTINGS_MODERATE') &&
+      listing.sellerId !== user.id
+    ) {
       throw new ForbiddenException('You can only view your own draft listings');
     }
 
@@ -2852,11 +2900,14 @@ export class ListingsService implements OnModuleInit {
     updateListingDto: UpdateListingDto,
   ) {
     if (
-      isAdminRole(user.role) &&
+      hasAdminPermission(user.role, 'LISTINGS_MODERATE') &&
       (updateListingDto.status === ListingStatus.ACTIVE ||
         updateListingDto.status === ListingStatus.REJECTED)
     ) {
-      if (hasModeratedListingChanges(updateListingDto)) {
+      if (
+        hasModeratedListingChanges(updateListingDto) ||
+        updateListingDto.reviewAction
+      ) {
         throw new BadRequestException(
           'Save listing content before approving it',
         );
@@ -2864,17 +2915,24 @@ export class ListingsService implements OnModuleInit {
       return this.moderate(user, id, { status: updateListingDto.status });
     }
     const afterCommit: Array<() => Promise<void>> = [];
-    const listing = isAdminRole(user.role)
-      ? await this.updateWithQuota(
-          user,
-          id,
-          updateListingDto,
-          this.prisma,
-          afterCommit,
-        )
-      : await withSellerQuotaLock(this.prisma, user.id, (tx) =>
-          this.updateWithQuota(user, id, updateListingDto, tx, afterCommit),
-        );
+    // Staff edits consume the listing owner's quota, never the staff member's.
+    const owner = hasAdminPermission(user.role, 'LISTINGS_MODERATE')
+      ? await this.prisma.listing.findUnique({
+          where: { id },
+          select: { sellerId: true },
+        })
+      : null;
+    const sellerId = owner?.sellerId ?? user.id;
+    const listing = await withSellerQuotaLock(this.prisma, sellerId, (tx) =>
+      this.updateWithQuota(
+        user,
+        id,
+        updateListingDto,
+        tx,
+        afterCommit,
+        sellerId,
+      ),
+    );
     for (const effect of afterCommit) await effect();
     return this.attachSellerRatingSummary(listing);
   }
@@ -2885,6 +2943,8 @@ export class ListingsService implements OnModuleInit {
     updateListingDto: UpdateListingDto,
     db: Prisma.TransactionClient,
     afterCommit: Array<() => Promise<void>>,
+    sellerId: string,
+    bulk?: { category: ListingCategory; updatedAt: Date },
   ) {
     const listing = await db.listing.findUnique({
       where: { id },
@@ -2895,132 +2955,168 @@ export class ListingsService implements OnModuleInit {
       throw new NotFoundException('Listing not found');
     }
 
-    const isAdmin = isAdminRole(user.role);
-
-    if (!isAdmin && listing.sellerId !== user.id) {
-      throw new ForbiddenException('You can only update your own listings');
+    if (
+      listing.sellerId !== sellerId ||
+      (bulk && listing.updatedAt.getTime() !== bulk.updatedAt.getTime())
+    ) {
+      throw new ForbiddenException(
+        'The listing changed or is not available to you.',
+      );
     }
+    const isAdmin =
+      listing.sellerId !== user.id &&
+      hasAdminPermission(user.role, 'LISTINGS_MODERATE');
 
     let categoryId = listing.categoryId;
     let lifecycleCategory: ListingCategory | undefined;
 
     if (updateListingDto.categorySlug) {
-      const category = await this.resolveCategory(
-        updateListingDto.categorySlug,
-      );
+      const category =
+        bulk?.category ??
+        (await this.resolveCategory(updateListingDto.categorySlug));
 
       categoryId = category.id;
       lifecycleCategory = category;
     }
 
-    const images = await this.prepareListingImages(
-      user.id,
-      updateListingDto.images,
-      listing.images ?? [],
-    );
-    if (isAdmin && updateListingDto.status) {
-      throw new BadRequestException('Use moderation to change listing status');
+    const { status, reviewAction } = updateListingDto;
+    const changed = hasModeratedListingChanges(updateListingDto);
+    const expired =
+      listing.status === ListingStatus.EXPIRED ||
+      ((listing.status === ListingStatus.ACTIVE ||
+        listing.status === ListingStatus.PAUSED) &&
+        !!listing.expiresAt &&
+        listing.expiresAt <= new Date());
+    if (
+      listing.status === ListingStatus.REMOVED ||
+      listing.status === ListingStatus.SOLD
+    ) {
+      throw new BadRequestException(
+        'Closed listings cannot be edited or resubmitted.',
+      );
     }
     if (
-      !isAdmin &&
-      updateListingDto.status &&
-      !hasModeratedListingChanges(updateListingDto) &&
-      updateListingDto.status !== ListingStatus.REMOVED &&
+      reviewAction &&
+      (status ||
+        changed ||
+        (reviewAction === 'RENEW'
+          ? !expired
+          : listing.status !== ListingStatus.PAUSED || expired))
+    ) {
+      throw new BadRequestException(
+        'Refresh My listings and choose an available action.',
+      );
+    }
+    if (status && isAdmin)
+      throw new BadRequestException('Use moderation to change listing status');
+    if (
+      changed &&
+      status &&
+      status !== ListingStatus.ACTIVE &&
+      status !== ListingStatus.PENDING
+    ) {
+      throw new BadRequestException(
+        'Submit edits separately from status changes.',
+      );
+    }
+    const shouldResubmitForModeration = changed || !!reviewAction;
+    if (
+      !shouldResubmitForModeration &&
+      status !== ListingStatus.REMOVED &&
       !(
+        status === ListingStatus.PAUSED &&
+        listing.status === ListingStatus.ACTIVE &&
+        !expired
+      ) &&
+      !(
+        status === ListingStatus.SOLD &&
         (listing.status === ListingStatus.ACTIVE ||
-          listing.status === ListingStatus.PAUSED) &&
-        (updateListingDto.status === ListingStatus.PAUSED ||
-          updateListingDto.status === ListingStatus.SOLD)
+          listing.status === ListingStatus.PAUSED ||
+          listing.status === ListingStatus.EXPIRED)
       )
     ) {
       throw new BadRequestException('This status change is not available');
     }
-    if (!isAdmin && hasModeratedListingChanges(updateListingDto)) {
-      if (
-        listing.status === ListingStatus.DRAFT ||
-        listing.status === ListingStatus.REMOVED ||
-        listing.status === ListingStatus.SOLD
-      ) {
-        throw new BadRequestException(
-          'Submit drafts through the publish action or create a new listing',
-        );
-      }
-      await this.requireSellerProfilesService().assertApprovedSeller(user.id);
+    if (shouldResubmitForModeration) {
+      if (listing.status === ListingStatus.DRAFT)
+        throw new BadRequestException('Publish drafts using the draft form.');
+      await this.requireSellerProfilesService().assertApprovedSeller(sellerId);
     }
-    const ownerLifecycleStatus =
-      updateListingDto.status === ListingStatus.SOLD ||
-      updateListingDto.status === ListingStatus.REMOVED ||
-      updateListingDto.status === ListingStatus.PAUSED
-        ? updateListingDto.status
-        : undefined;
-    const shouldResubmitForModeration =
-      !isAdmin && hasModeratedListingChanges(updateListingDto);
-    if (
-      shouldResubmitForModeration ||
-      (isAdmin && updateListingDto.status === ListingStatus.ACTIVE)
-    ) {
-      await this.requireSellerProfilesService().assertApprovedSeller(
-        listing.sellerId,
-      );
-    }
-    const nextStatus = isAdmin
-      ? updateListingDto.status
-      : shouldResubmitForModeration &&
-          ownerLifecycleStatus !== ListingStatus.REMOVED
-        ? ListingStatus.PENDING
-        : ownerLifecycleStatus;
+    const nextStatus = shouldResubmitForModeration
+      ? ListingStatus.PENDING
+      : status;
     const lifecycleTargetCategory =
       lifecycleCategory ??
       (await db.category.findUnique({
         where: { id: categoryId },
-      })) ??
-      (await this.resolveDraftCategory());
+      }));
+    if (
+      !lifecycleTargetCategory ||
+      (shouldResubmitForModeration && !lifecycleTargetCategory.isActive)
+    ) {
+      throw new BadRequestException(
+        'Select an active listing category before submitting.',
+      );
+    }
 
-    const validateFields =
-      shouldResubmitForModeration ||
-      updateListingDto.attributes !== undefined ||
-      updateListingDto.categorySlug !== undefined;
-    const mergedAttributes = validateFields
+    const mergedAttributes = shouldResubmitForModeration
       ? attributesForWrite(
           lifecycleTargetCategory,
           updateListingDto.attributes,
           listing,
         )
       : undefined;
-    if (validateFields) {
+    if (shouldResubmitForModeration) {
       await this.validateListingSubmission(
         lifecycleTargetCategory,
         mergedAttributes,
       );
     }
 
-    let resubmissionPolicy: ListingQuotaPolicy | undefined;
     let paymentMode: ListingPaymentMode | undefined;
     if (shouldResubmitForModeration) {
-      resubmissionPolicy = await this.getListingQuotaPolicy(
-        user.id,
+      const resubmissionPolicy = await this.getListingQuotaPolicy(
+        sellerId,
         categoryId,
       );
       await this.assertSellerListingCapacity(
-        user.id,
+        sellerId,
         resubmissionPolicy,
         id,
         db,
       );
       paymentMode = await this.resolveListingPaymentMode(
-        user.id,
+        sellerId,
         undefined,
         resubmissionPolicy,
         db,
         id,
       );
-    }
-    if (shouldResubmitForModeration) {
       await cancelListingPaymentRequests(db, id);
     }
+    const images =
+      bulk && updateListingDto.images?.length
+        ? this.buildBulkImportImages(updateListingDto.images)
+        : await this.prepareListingImages(
+            user.id,
+            bulk ? undefined : updateListingDto.images,
+            listing.images ?? [],
+          );
     const updatedListing = await db.listing.update({
       where: { id, status: listing.status, updatedAt: listing.updatedAt },
       data: {
+        ...(listing.status === ListingStatus.ACTIVE &&
+        (updateListingDto.price !== undefined ||
+          updateListingDto.currency !== undefined)
+          ? {
+              alertPrice: {
+                upsert: {
+                  create: { price: listing.price, currency: listing.currency },
+                  update: { price: listing.price, currency: listing.currency },
+                },
+              },
+            }
+          : {}),
         ...(listing.status === ListingStatus.APPROVED_UNPAID && nextStatus
           ? {
               transactions: {
@@ -3046,6 +3142,12 @@ export class ListingsService implements OnModuleInit {
         longitude: updateListingDto.longitude,
         status: nextStatus,
         listingPaymentMode: paymentMode,
+        // Earlier receipts stay in history but cannot fund a new term or category.
+        feeCycleStartedAt:
+          shouldResubmitForModeration &&
+          (expired || categoryId !== listing.categoryId)
+            ? new Date()
+            : undefined,
         ...(nextStatus
           ? this.getLifecycleDataForStatus(nextStatus, lifecycleTargetCategory)
           : {}),
@@ -3239,12 +3341,15 @@ export class ListingsService implements OnModuleInit {
       throw new NotFoundException('Listing not found');
     }
 
-    if (!isAdminRole(user.role) && listing.sellerId !== user.id) {
+    if (
+      !hasAdminPermission(user.role, 'LISTINGS_MODERATE') &&
+      listing.sellerId !== user.id
+    ) {
       throw new ForbiddenException('You can only delete your own listings');
     }
 
     const deletedListing = await this.prisma.listing.update({
-      where: { id, status: listing.status },
+      where: { id, status: listing.status, updatedAt: listing.updatedAt },
       data: {
         transactions: {
           updateMany: {
@@ -3255,9 +3360,7 @@ export class ListingsService implements OnModuleInit {
             data: { status: TransactionStatus.CANCELLED },
           },
         },
-        status: isAdminRole(user.role)
-          ? ListingStatus.DELETED
-          : ListingStatus.REMOVED,
+        status: ListingStatus.DELETED,
         removedAt: new Date(),
       },
       include: listingInclude,
@@ -3300,7 +3403,17 @@ export class ListingsService implements OnModuleInit {
       throw new NotFoundException('Listing not found');
     }
 
+    if (dto.expectedStatus && listing.status !== dto.expectedStatus) {
+      throw new BadRequestException(
+        'Listing status changed. Refresh the moderation queue.',
+      );
+    }
     const approve = dto.status === ListingStatus.ACTIVE;
+    if (approve && listing.category?.isActive === false) {
+      throw new BadRequestException(
+        'Select an active category before approval.',
+      );
+    }
     const awaiting = ListingStatus.APPROVED_UNPAID;
     const pending = listing.status === ListingStatus.PENDING;
     const resume = approve && listing.status === ListingStatus.PAUSED;
@@ -3343,12 +3456,21 @@ export class ListingsService implements OnModuleInit {
       listing.sellerId,
       async (tx) => {
         if (pending && !listing.approvedAt && paid)
-          await refundListingWalletCharges(tx, id, listing.sellerId, true);
+          await refundListingWalletCharges(
+            tx,
+            id,
+            listing.sellerId,
+            true,
+            listing.feeCycleStartedAt,
+          );
         const settled =
           paid &&
           (await tx.transaction.findFirst({
             where: {
               ...settledListingFee,
+              ...(listing.feeCycleStartedAt
+                ? { createdAt: { gte: listing.feeCycleStartedAt } }
+                : {}),
               listingId: id,
               userId: listing.sellerId,
             },
@@ -3424,7 +3546,13 @@ export class ListingsService implements OnModuleInit {
         ) {
           await cancelListingPaymentRequests(tx, id);
           if (status === ListingStatus.REJECTED)
-            await refundListingWalletCharges(tx, id, listing.sellerId);
+            await refundListingWalletCharges(
+              tx,
+              id,
+              listing.sellerId,
+              false,
+              listing.submittedAt ?? listing.feeCycleStartedAt,
+            );
         }
         return { status, request, approvedAt: now };
       },
@@ -3492,6 +3620,7 @@ export class ListingsService implements OnModuleInit {
         actorId: user.id,
         listingId: id,
         listingTitle: updatedListing.title,
+        version: updatedListing.updatedAt,
         status: result.status,
         body:
           dto.status === ListingStatus.ACTIVE &&
@@ -3503,7 +3632,12 @@ export class ListingsService implements OnModuleInit {
             result.approvedAt && result.status === ListingStatus.APPROVED_UNPAID
               ? 'APPROVED_PENDING_PAYMENT'
               : result.status,
-          deepLink: '/my-listings',
+          deepLink:
+            result.status === ListingStatus.ACTIVE
+              ? '/listings/' + id
+              : result.status === ListingStatus.APPROVED_UNPAID
+                ? '/listings/' + id + '/checkout'
+                : '/my-listings',
         },
       });
     } catch {
@@ -3511,7 +3645,11 @@ export class ListingsService implements OnModuleInit {
         `Could not persist listing review notification for ${id}`,
       );
     }
-    await this.synchronizeListingSearchProjection(updatedListing, 'moderation');
+    await this.synchronizeListingSearchProjection(
+      updatedListing,
+      'moderation',
+      listing.status,
+    );
     return {
       ...(await this.attachSellerRatingSummary(updatedListing)),
       feeDecision: await this.getListingFeeDecision(id),
@@ -3526,14 +3664,15 @@ export class ListingsService implements OnModuleInit {
     tx: Prisma.TransactionClient,
     sellerId: string,
     policy: ListingQuotaPolicy,
-    ignoreId: string,
+    ignoreId?: string,
   ) {
     if (policy.activeListingLimit == null) return;
     const active = await tx.listing.count({
       where: {
         sellerId,
         status: ListingStatus.ACTIVE,
-        id: { not: ignoreId },
+        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+        ...(ignoreId ? { id: { not: ignoreId } } : {}),
         ...(policy.activeQuotaCategoryIds
           ? { categoryId: { in: policy.activeQuotaCategoryIds } }
           : {}),
@@ -3574,6 +3713,9 @@ export class ListingsService implements OnModuleInit {
     const payment = await this.prisma.transaction.findFirst({
       where: {
         listingId: id,
+        ...(listing.feeCycleStartedAt
+          ? { createdAt: { gte: listing.feeCycleStartedAt } }
+          : {}),
         type: TransactionType.LISTING_FEE,
         status: {
           in: [TransactionStatus.PENDING, TransactionStatus.SUCCEEDED],
@@ -3644,6 +3786,9 @@ export class ListingsService implements OnModuleInit {
         const payment = await tx.transaction.findFirst({
           where: {
             listingId: id,
+            ...(item.feeCycleStartedAt
+              ? { createdAt: { gte: item.feeCycleStartedAt } }
+              : {}),
             userId: user.id,
             type: TransactionType.LISTING_FEE,
             status: {
@@ -3743,10 +3888,25 @@ export class ListingsService implements OnModuleInit {
       updated,
       'approved listing payment',
     );
-    return {
-      listing: updated,
-      feeDecision: await this.getListingFeeDecision(id),
-    };
+    const feeDecision = await this.getListingFeeDecision(id);
+    if (feeDecision.status === 'PAID' && feeDecision.transactionId) {
+      try {
+        await this.notifications?.notifyTransactionStatusChanged({
+          userId: user.id,
+          listingId: id,
+          listingTitle: updated.title,
+          transactionId: feeDecision.transactionId,
+          type: TransactionType.LISTING_FEE,
+          status: TransactionStatus.SUCCEEDED,
+          amount: feeDecision.amount,
+          currency: feeDecision.currency,
+          provider: 'wallet',
+        });
+      } catch {
+        this.logger.warn('Could not deliver wallet listing receipt for ' + id);
+      }
+    }
+    return { listing: updated, feeDecision };
   }
 
   async reconcileLegacyListingCharges(limit = 100, sellerId?: string) {
@@ -3795,6 +3955,7 @@ export class ListingsService implements OnModuleInit {
               item.id,
               item.sellerId,
               true,
+              item.feeCycleStartedAt,
             );
             await cancelListingPaymentRequests(tx, item.id);
             return count;
@@ -4168,6 +4329,7 @@ export class ListingsService implements OnModuleInit {
         where: {
           sellerId,
           status: ListingStatus.ACTIVE,
+          OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
           ...(policy.activeQuotaCategoryIds
             ? { categoryId: { in: policy.activeQuotaCategoryIds } }
             : {}),

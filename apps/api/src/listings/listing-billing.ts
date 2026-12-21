@@ -23,6 +23,7 @@ export async function refundListingWalletCharges(
   listingId: string,
   userId: string,
   legacyOnly = false,
+  since?: Date | null,
 ) {
   const charges = await tx.transaction.findMany({
     where: {
@@ -31,6 +32,7 @@ export async function refundListingWalletCharges(
       type: TransactionType.LISTING_FEE,
       status: TransactionStatus.SUCCEEDED,
       provider: 'wallet',
+      ...(since ? { createdAt: { gte: since } } : {}),
     },
   });
   let refunded = 0;

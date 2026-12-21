@@ -1,3 +1,4 @@
+import { expect } from '@jest/globals';
 import { NotFoundException } from '@nestjs/common';
 import {
   BoostPlacement,
@@ -29,7 +30,7 @@ describe('NotificationsService', () => {
     prisma = {
       notification: {
         count: jest.fn().mockResolvedValue(2),
-        create: jest.fn().mockImplementation(({ data }) => ({
+        create: jest.fn().mockImplementation(({ data }: { data: object }) => ({
           id: 'notification-1',
           readAt: null,
           createdAt: new Date('2026-05-20T00:00:00.000Z'),
@@ -43,7 +44,7 @@ describe('NotificationsService', () => {
           userId: 'user-1',
           readAt: null,
         }),
-        update: jest.fn().mockImplementation(({ data }) => ({
+        update: jest.fn().mockImplementation(({ data }: { data: object }) => ({
           id: 'notification-1',
           userId: 'user-1',
           ...data,
@@ -373,7 +374,7 @@ describe('NotificationsService', () => {
           title: 'New customer feedback',
           body: 'Seller feedback was updated. Approved feedback is available on the seller profile.',
           metadata: expect.objectContaining({
-            deepLink: '/my-listings',
+            deepLink: '/my-listings#seller-feedback',
             ratingId: 'rating-1',
           }),
         }),
@@ -403,7 +404,7 @@ describe('NotificationsService', () => {
           title: 'New customer feedback',
           body: 'Seller feedback was updated. Approved feedback is available on the seller profile.',
           metadata: expect.objectContaining({
-            deepLink: '/my-listings',
+            deepLink: '/my-listings#seller-feedback',
             ratingId: 'rating-1',
           }),
         }),
@@ -483,7 +484,7 @@ describe('NotificationsService', () => {
           title: 'Wallet topped up',
           body: 'AED 100 was added to your wallet. New balance: AED 250.',
           metadata: expect.objectContaining({
-            deepLink: '/my-listings',
+            deepLink: '/wallet',
             walletId: 'wallet-1',
             walletLedgerId: 'ledger-1',
             amount: '100',

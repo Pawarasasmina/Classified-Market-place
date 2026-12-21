@@ -1,3 +1,4 @@
+import { AlertPreferencesDto } from './alert-preferences';
 import {
   Body,
   Controller,
@@ -25,6 +26,19 @@ export class NotificationsController {
     @Query() query: QueryNotificationsDto,
   ) {
     return this.notificationsService.findMine(user.id, query);
+  }
+
+  @Get('preferences')
+  preferences(@CurrentUser() user: { id: string }) {
+    return this.notificationsService.preferences(user.id);
+  }
+
+  @Patch('preferences')
+  updatePreferences(
+    @CurrentUser() user: { id: string },
+    @Body() dto: AlertPreferencesDto,
+  ) {
+    return this.notificationsService.preferences(user.id, dto);
   }
 
   @Get('unread-count')

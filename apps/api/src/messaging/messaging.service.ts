@@ -1761,6 +1761,7 @@ export class MessagingService {
 
     try {
       await this.notifications?.notifyMessage({
+        sellerId: conversation.listing?.sellerId,
         recipientIds: recipientsToNotify.map((recipient) => recipient.userId),
         actorId: senderId,
         conversationId: conversation.id,

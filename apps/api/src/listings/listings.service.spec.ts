@@ -277,7 +277,7 @@ describe('ListingsService normal-user posting', () => {
     expect(prisma.listing.updateManyAndReturn).toHaveBeenCalledWith({
       where: { status: ListingStatus.ACTIVE, expiresAt: { lte: expect.any(Date) } },
       data: { status: ListingStatus.EXPIRED },
-      select: { id: true },
+      select: { id: true, sellerId: true, title: true, updatedAt: true },
     });
     expect(deleteListing).toHaveBeenCalledTimes(1);
     expect(deleteListing).toHaveBeenCalledWith('expired');
@@ -2320,7 +2320,7 @@ describe('ListingsService normal-user posting', () => {
     prisma.listing.findMany.mockResolvedValue([]);
 
     await service.bulkImport(
-      { id: 'admin-1' },
+      { id: 'admin-1', role: 'ADMIN' },
       {
         rows: [
           {
@@ -2365,7 +2365,7 @@ describe('ListingsService normal-user posting', () => {
     );
   });
 
-  it('bulk updates existing listings when updateExisting is enabled', async () => {
+  it('sends material bulk edits to review without losing photos', async () => {
     prisma.user.findMany.mockResolvedValue([
       {
         id: 'seller-1',
@@ -2384,16 +2384,19 @@ describe('ListingsService normal-user posting', () => {
         isActive: true,
       },
     ]);
-    prisma.listing.findMany.mockResolvedValue([
-      {
-        id: 'listing-1',
-        sellerId: 'seller-1',
-        images: [{ url: 'https://cdn.example.com/listings/old.jpg' }],
-      },
-    ]);
 
+    const updatedAt = new Date();
+    const current = {
+      ...listing,
+      status: ListingStatus.ACTIVE,
+      sellerId: 'seller-1',
+      updatedAt,
+      images: [{ url: 'https://cdn.example.com/listings/old.jpg' }],
+    };
+    prisma.listing.findMany.mockResolvedValue([current]);
+    prisma.listing.findUnique.mockResolvedValue(current);
     const result = await service.bulkImport(
-      { id: 'admin-1' },
+      { id: 'admin-1', role: 'ADMIN' },
       {
         updateExisting: true,
         rows: [
@@ -2412,11 +2415,12 @@ describe('ListingsService normal-user posting', () => {
 
     expect(prisma.listing.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 'listing-1' },
+        where: { id: 'listing-1', status: ListingStatus.ACTIVE, updatedAt },
         data: expect.objectContaining({
           title: 'Updated title',
-          status: ListingStatus.ACTIVE,
-          reviewedById: 'admin-1',
+          status: ListingStatus.PENDING,
+          reviewedById: null,
+          images: undefined,
         }),
       }),
     );

@@ -880,17 +880,21 @@ export class SellerProfilesService implements OnModuleInit {
       updated,
       'seller profile review',
     );
-    await this.notifications.notifySellerAccountDecision({
-      userId: updated.userId,
-      actorId,
-      previousTier: updated.user.sellerPriorityTier,
-      nextTier: await this.deriveLegacySellerPriorityTier(updated.userId),
-      metadata: {
-        sellerProfileStatus: dto.status,
-        reviewNotes: dto.reviewNotes ?? null,
-        rejectionReason: dto.rejectionReason ?? null,
-      },
-    });
+    if (
+      profile.status !== updated.status ||
+      profile.privilegeTierId !== updated.privilegeTierId
+    )
+      await this.notifications.notifySellerAccountDecision({
+        version: updated.updatedAt,
+        userId: updated.userId,
+        actorId,
+        previousTier: updated.user.sellerPriorityTier,
+        nextTier: await this.deriveLegacySellerPriorityTier(updated.userId),
+        metadata: {
+          sellerProfileStatus: dto.status,
+          rejectionReason: dto.rejectionReason ?? null,
+        },
+      });
 
     return this.mapSellerProfile(updated);
   }
