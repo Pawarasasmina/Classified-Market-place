@@ -76,12 +76,13 @@ type ListingQuery = {
   sellerId?: string;
   status?: ApiListingStatus;
   location?: string;
+  bounds?: string;
   centerLatitude?: number;
   centerLongitude?: number;
   radiusKilometers?: number;
   minPrice?: number;
   maxPrice?: number;
-  sort?: "recommended" | "newest" | "price_asc" | "price_desc";
+  sort?: "recommended" | "newest" | "price_asc" | "price_desc" | "distance";
   boostPlacement?: ApiBoostPlacement;
   take?: number;
 };
@@ -1258,6 +1259,7 @@ export async function fetchListingsStrict(query: ListingQuery = {}) {
       includeSellerRatings: query.includeSellerRatings,
       sellerId: query.sellerId,
       location: query.location,
+      bounds: query.bounds,
       centerLatitude: query.centerLatitude,
       centerLongitude: query.centerLongitude,
       radiusKilometers: query.radiusKilometers,
@@ -1301,6 +1303,7 @@ export async function fetchAdminListings(
       sellerId: query.sellerId,
       status: query.status,
       location: query.location,
+      bounds: query.bounds,
       centerLatitude: query.centerLatitude,
       centerLongitude: query.centerLongitude,
       radiusKilometers: query.radiusKilometers,
@@ -1358,6 +1361,24 @@ export async function fetchMyListings(accessToken: string) {
   });
 
   return listings.map(mapListing);
+}
+
+export function fetchSavedSearches(accessToken: string) {
+  return apiRequest<import("./saved-searches").SavedSearch[]>("/saved-searches", { accessToken });
+}
+
+export function requestSavedSearches(
+  accessToken: string,
+  method: "POST" | "PATCH" | "DELETE",
+  id?: string,
+  input?: import("./saved-searches").SearchCriteria | import("./saved-searches").SearchChannels,
+) {
+  if (method !== "POST" && !/^[a-f0-9-]{36}$/.test(id ?? "")) throw new Error("Invalid saved search");
+  return apiRequest<{ id: string }>(id ? "/saved-searches/" + id : "/saved-searches", {
+    accessToken, method,
+    headers: { "Content-Type": "application/json" },
+    body: input ? JSON.stringify(input) : undefined,
+  });
 }
 
 export async function fetchMySavedListings(accessToken: string) {

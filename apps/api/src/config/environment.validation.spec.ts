@@ -14,6 +14,23 @@ describe('Production account configuration', () => {
     expect(validateEnvironment(config)).toEqual(config);
   });
 
+  it('allows PostgreSQL-only deployments without bypassing production checks', () => {
+    const pilot = {
+      ...config,
+      ELASTICSEARCH_ENABLED: 'false',
+      ELASTICSEARCH_NODE: undefined,
+      ELASTICSEARCH_LISTINGS_INDEX: undefined,
+      ELASTICSEARCH_USERS_INDEX: undefined,
+    };
+    expect(validateEnvironment(pilot)).toEqual(pilot);
+    expect(() => validateEnvironment({ ...pilot, JWT_SECRET: '' })).toThrow(
+      'JWT_SECRET',
+    );
+    expect(() =>
+      validateEnvironment({ ...pilot, SEARCH_SYNC_ENABLED: 'true' }),
+    ).toThrow('search sync');
+  });
+
   it('allows temporary production previews with explicit test user IDs', () => {
     const pilot = {
       ...config,

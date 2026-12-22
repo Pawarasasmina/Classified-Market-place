@@ -17,7 +17,7 @@ import {
   type MarketplaceListing,
 } from "@/lib/marketplace";
 
-import { usePhotoDraft, photoValue, maxListingImages, PhotoPreview, type DraftPhoto } from "./photo-draft";
+import { photoUploadsEnabled, usePhotoDraft, photoValue, maxListingImages, PhotoPreview, type DraftPhoto } from "./photo-draft";
 
 type ListingFormProps = {
   owner: string;
@@ -352,8 +352,9 @@ export function ListingForm({ categories, listing, owner }: ListingFormProps) {
           <div>
             <p className="text-sm font-bold">Photos</p>
             <p className="mt-1 text-sm text-[var(--muted)]">
-              Add up to 10 images, 5 MiB each. Drop files to upload, then drag photos to
-              reorder.
+              {photoUploadsEnabled
+                ? "Add up to 10 images, 5 MiB each. Drop files to upload, then drag photos to reorder."
+                : "New photo uploads are temporarily paused. You can keep your existing photos."}
             </p>
           </div>
           <span className="text-sm font-semibold text-[var(--muted)]">
@@ -361,7 +362,7 @@ export function ListingForm({ categories, listing, owner }: ListingFormProps) {
           </span>
         </div>
 
-        <label
+        {photoUploadsEnabled && <label
           onDragEnter={(event) => {
             event.preventDefault();
             setIsImageDropActive(true);
@@ -395,7 +396,7 @@ export function ListingForm({ categories, listing, owner }: ListingFormProps) {
             onChange={(event) => void handleImages(event)}
             className="hidden"
           />
-        </label>
+        </label>}
 
         {status}
         {images.length ? (

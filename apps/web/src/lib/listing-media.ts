@@ -88,10 +88,12 @@ const titleSpecificPhotos: Array<{
   },
 ];
 
-export function getListingMedia(listing: ListingMediaInput) {
+export function getListingMedia(listing: ListingMediaInput, thumbnail = false) {
   if (listing.imageUrl) {
     return {
-      src: listing.imageUrl,
+      src: thumbnail
+        ? listing.imageUrl.replace(/(\/listing-images\/[a-f0-9-]{36})\.photo\.(jpg|png|webp)$/, "$1.thumb.webp")
+        : listing.imageUrl,
       alt: `${listing.title} in ${listing.location}. Uploaded listing photo.`,
       overlay: `linear-gradient(180deg, rgba(13, 18, 28, 0.06) 0%, ${hexToRgba(
         listing.imagePalette[0] ?? "#1f6b5a",

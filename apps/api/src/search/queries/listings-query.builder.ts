@@ -1,4 +1,5 @@
 import type { estypes } from '@elastic/elasticsearch';
+import { geoBounds } from '../../listings/geo-bounds';
 import { ListingStatus } from '@prisma/client';
 import { LISTINGS_CURRENT_ALIAS } from '../constants/elasticsearch-indices.constants';
 import {
@@ -96,6 +97,16 @@ function buildFilters(
   dto: SearchListingsDto,
 ): estypes.QueryDslQueryContainer[] {
   const filters = publicSearchFilters();
+  const box = geoBounds(dto.bounds);
+  if (box)
+    filters.push({
+      geo_bounding_box: {
+        location: {
+          top_left: { lat: box.north, lon: box.west },
+          bottom_right: { lat: box.south, lon: box.east },
+        },
+      },
+    });
 
   addTermFilter(filters, 'categoryId', dto.categoryId);
   addTermFilter(filters, 'categorySlug', dto.categorySlug);

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { uploadListingPhotoAction } from "@/app/(main)/actions";
 import { ListingImage } from "./listing-image";
 
+export const photoUploadsEnabled = process.env.NEXT_PUBLIC_MEDIA_UPLOADS_ENABLED !== "false";
 export const maxListingImages = 10;
 export type DraftPhoto = {
   id: string;
@@ -131,6 +132,7 @@ export function usePhotoDraft<T extends PhotoDraft>(
         if (
           !active ||
           running.current ||
+          !photoUploadsEnabled ||
           !pending?.file ||
           failure?.id === pending.id
         )
@@ -180,6 +182,7 @@ export function usePhotoDraft<T extends PhotoDraft>(
   }, [draft, failure, key, owner, pending, ready, redirectTo, revision]);
 
   function addImages(files: File[]) {
+    if (!photoUploadsEnabled) return;
     const valid = files.filter(
       (file) =>
         ["image/jpeg", "image/png", "image/webp"].includes(file.type) &&
@@ -221,7 +224,8 @@ export function usePhotoDraft<T extends PhotoDraft>(
         </p>
       )}
       {notice && <p>{notice}</p>}
-      {pending &&
+      {pending && !photoUploadsEnabled && <p role="alert">Remove pending photos from this draft to continue while uploads are paused.</p>}
+      {pending && photoUploadsEnabled &&
         (failure?.id === pending.id ? (
           <p role="alert">
             {pending.name} — {failure.message}{" "}

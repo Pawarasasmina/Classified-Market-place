@@ -48,6 +48,10 @@ export class QueryListingsDto {
   location?: string;
 
   @IsOptional()
+  @IsString()
+  bounds?: string;
+
+  @IsOptional()
   @Type(() => Number)
   @IsNumber()
   @Min(-90)
@@ -81,8 +85,8 @@ export class QueryListingsDto {
   maxPrice?: number;
 
   @IsOptional()
-  @IsIn(['recommended', 'newest', 'price_asc', 'price_desc'])
-  sort?: 'recommended' | 'newest' | 'price_asc' | 'price_desc';
+  @IsIn(['recommended', 'newest', 'price_asc', 'price_desc', 'distance'])
+  sort?: 'recommended' | 'newest' | 'price_asc' | 'price_desc' | 'distance';
 
   @IsOptional()
   @IsEnum(BoostPlacement)

@@ -16,6 +16,7 @@ type SearchPageProps = {
 };
 
 function normalizeSort(sort: string | undefined) {
+  if (sort === "distance") return "distance" as const;
   if (sort === "newest") return "newest" as const;
   if (sort === "price_asc") return "price_asc" as const;
   if (sort === "price_desc") return "price_desc" as const;
@@ -92,6 +93,11 @@ export default async function SearchPage(props: SearchPageProps) {
   const q = readFirst(searchParams.q)?.trim() ?? "";
   const category = readFirst(searchParams.category) ?? "";
   const location = readFirst(searchParams.location)?.trim() ?? "";
+  const bounds = readFirst(searchParams.bounds);
+  const box = bounds?.split(",").map(numberParam);
+  const invalidBox = box && (box.length !== 4 || box.some(n => n == null) ||
+    box[0]! < -90 || box[1]! < -180 || box[2]! > 90 || box[3]! > 180 ||
+    box[0]! >= box[2]! || box[1]! >= box[3]!);
   const latitude = numberParam(readFirst(searchParams.lat));
   const longitude = numberParam(readFirst(searchParams.lng));
   const radiusKilometers = numberParam(readFirst(searchParams.radiusKm));
@@ -121,6 +127,7 @@ export default async function SearchPage(props: SearchPageProps) {
   );
 
   const listingQuery = {
+    bounds,
     search: q || undefined,
     categorySlug: category || undefined,
     attributeFilters,
@@ -137,6 +144,7 @@ export default async function SearchPage(props: SearchPageProps) {
   };
 
   const invalidLocation =
+    invalidBox || (sort === 'distance' && (latitude == null || longitude == null)) ||
     (latitude != null && Math.abs(latitude) > 90) ||
     (longitude != null && Math.abs(longitude) > 180) ||
     (readFirst(searchParams.radiusKm)?.trim() &&
@@ -148,7 +156,7 @@ export default async function SearchPage(props: SearchPageProps) {
     (listingQuery.minPrice != null && listingQuery.maxPrice != null &&
       listingQuery.minPrice > listingQuery.maxPrice);
   const filterError = invalidLocation
-    ? "Choose a valid map pin and a radius between 1 and 500 km, or clear the location."
+    ? "Choose a valid map area or a pin with a radius of 1 to 500 km. Distance sorting needs a center."
     : invalidPrice
       ? "Enter non-negative prices with the minimum at or below the maximum."
       : undefined;
@@ -169,6 +177,7 @@ export default async function SearchPage(props: SearchPageProps) {
     !Object.keys(attributeFilters).length &&
     !q &&
     !location &&
+    !bounds &&
     !latitude &&
     !longitude &&
     !radiusKilometers &&
@@ -204,6 +213,21 @@ export default async function SearchPage(props: SearchPageProps) {
 
   return (
     <SearchPageClient
+      key={JSON.stringify([searchParams, recoverListings])}
+      initialMap={readFirst(searchParams.map) === "1"}
+      criteria={{
+        bounds,
+        search: listingQuery.search,
+        categorySlug: listingQuery.categorySlug,
+        location: listingQuery.location,
+        centerLatitude: latitude,
+        centerLongitude: longitude,
+        radiusKilometers,
+        minPrice: listingQuery.minPrice,
+        maxPrice: listingQuery.maxPrice,
+        attributeFilters: JSON.stringify(attributeFilters),
+        sort,
+      }}
       filterError={filterError}
       recoverListings={recoverListings}
       apiBaseUrl={process.env.MARKETPLACE_API_URL ?? "http://127.0.0.1:3001"}

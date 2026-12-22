@@ -15,6 +15,7 @@ describe('Local listing image storage', () => {
       API_PUBLIC_URL: 'https://photos.example.test/',
     };
     const original = {
+      thumbnail: Buffer.from('thumb'),
       buffer: Buffer.from(
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
         'base64',
@@ -33,7 +34,10 @@ describe('Local listing image storage', () => {
         original,
       );
       expect(retry).toEqual(stored);
-      expect(await readdir(directory)).toEqual([original.assetId + '.png']);
+      expect(await readdir(directory)).toEqual([
+        original.assetId + '.photo.png',
+        original.assetId + '.thumb.webp',
+      ]);
       for (let instance = 0; instance < 2; instance++) {
         const app = express();
         app.use('/uploads/listing-images', express.static(directory));
@@ -44,7 +48,8 @@ describe('Local listing image storage', () => {
       }
     } finally {
       process.env = previous;
-      await unlink(join(directory, original.assetId + '.png'));
+      await unlink(join(directory, original.assetId + '.photo.png'));
+      await unlink(join(directory, original.assetId + '.thumb.webp'));
       await rmdir(directory);
     }
   });

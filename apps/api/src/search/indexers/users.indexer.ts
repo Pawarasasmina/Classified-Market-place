@@ -25,13 +25,35 @@ export class UsersIndexer {
   }
 
   async indexUser(user: unknown): Promise<void> {
+    if (
+      process.env.ELASTICSEARCH_ENABLED === 'false' ||
+      process.env.SEARCH_SYNC_ENABLED === 'true'
+    )
+      return;
     const id = this.readString(this.toRecord(user)?.id);
     if (!id) throw new Error('Missing user id');
+    const document = await this.currentDocument(id);
+    if (!document) return this.deleteUser(id);
+    try {
+      await this.elasticsearchService.indexDocument<UserSearchDocument>({
+        index: USERS_CURRENT_ALIAS,
+        id: document.id,
+        document,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Failed to index user ${document.id}: ${this.getSafeErrorMessage(error)}`,
+      );
+      throw error;
+    }
+  }
+
+  async currentDocument(id: string) {
     const current = await this.prisma.user.findUnique({
       where: { id, deactivatedAt: null, role: 'USER' },
       select: userReindexSelect,
     });
-    if (!current) return this.deleteUser(id);
+    if (!current) return null;
     const [count, rating, totalReviews] = await Promise.all([
       this.prisma.listing.count({
         where: { sellerId: id, ...publicListingWhere() },
@@ -48,7 +70,7 @@ export class UsersIndexer {
         },
       }),
     ]);
-    user = {
+    const user = {
       ...current,
       totalListings: count,
       activeListings: count,
@@ -58,23 +80,15 @@ export class UsersIndexer {
           : Number(rating._avg.stars.toFixed(1)),
       totalReviews,
     };
-    const document = this.mapUserToDocument(user);
-
-    try {
-      await this.elasticsearchService.indexDocument<UserSearchDocument>({
-        index: USERS_CURRENT_ALIAS,
-        id: document.id,
-        document,
-      });
-    } catch (error) {
-      this.logger.warn(
-        `Failed to index user ${document.id}: ${this.getSafeErrorMessage(error)}`,
-      );
-      throw error;
-    }
+    return this.mapUserToDocument(user);
   }
 
   async deleteUser(userId: string): Promise<void> {
+    if (
+      process.env.ELASTICSEARCH_ENABLED === 'false' ||
+      process.env.SEARCH_SYNC_ENABLED === 'true'
+    )
+      return;
     const id = userId.trim();
 
     if (!id) {

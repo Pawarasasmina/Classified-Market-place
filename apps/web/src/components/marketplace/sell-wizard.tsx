@@ -2,7 +2,7 @@
 
 import { attributeError } from "@/lib/listing-attributes";
 
-import { usePhotoDraft, photoValue, maxListingImages, PhotoPreview, type DraftPhoto } from "./photo-draft";
+import { photoUploadsEnabled, usePhotoDraft, photoValue, maxListingImages, PhotoPreview, type DraftPhoto } from "./photo-draft";
 import {
   useActionState,
   useEffect,
@@ -63,7 +63,7 @@ const steps: Array<{ key: StepKey; label: string }> = [
 const stepDescriptions: Record<StepKey, string> = {
   category: "Place your listing in the exact branch buyers are already browsing.",
   details: "Write a sharp title, a convincing description, and all required specs.",
-  photos: "Use clean photos and drag the best image into the cover position.",
+  photos: photoUploadsEnabled ? "Use clean photos and drag the best image into the cover position." : "Continue without adding new photos.",
   price: "Set a clear price and location so buyers can assess the offer quickly.",
   review: "Check the final listing snapshot before sending it for approval.",
 };
@@ -331,7 +331,7 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
   const completedChecks = [
     Boolean(categoryCanList),
     Boolean(draft.title.trim() && draft.description.trim().length >= 10),
-    draft.images.length > 0,
+    !photoUploadsEnabled || draft.images.length > 0,
     Boolean(draft.price.trim() && hasSelectedListingLocation(draft)),
   ];
   const completedStepCount = completedChecks.filter(Boolean).length;
@@ -813,8 +813,9 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
                 <div>
                   <h3 className="text-lg font-black">Photos</h3>
                   <p className="mt-1 text-sm text-[var(--muted)]">
-                    Add up to 20 images. Each original file can be up to 10MB.
-                    Drag photos to reorder them; the first photo is the cover.
+                    {photoUploadsEnabled
+                      ? "Drag photos to reorder them. The first photo is the cover."
+                      : "New photo uploads are temporarily paused. You can continue without photos."}
                   </p>
                 </div>
                 <span className="rounded-md border border-[var(--line)] bg-[var(--surface-strong)] px-3 py-2 text-sm font-bold text-[var(--muted)]">
@@ -822,7 +823,7 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
                 </span>
               </div>
 
-              <label
+              {photoUploadsEnabled && <label
                 onDragEnter={(event) => {
                   event.preventDefault();
                   setIsPhotoDropActive(true);
@@ -862,7 +863,7 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
                   onChange={handleImageSelection}
                   className="hidden"
                 />
-              </label>
+              </label>}
 
               {draft.images.length ? (
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -930,7 +931,7 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
                     </div>
                   ))}
                 </div>
-              ) : (
+              ) : photoUploadsEnabled && (
                 <div className="sell-wizard-preview-empty">
                   <strong>No photos added yet</strong>
                   <p>Add your first images here. The first photo will become the cover.</p>

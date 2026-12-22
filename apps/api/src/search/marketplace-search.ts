@@ -1,6 +1,7 @@
 import type { estypes } from '@elastic/elasticsearch';
 import { Injectable, Logger } from '@nestjs/common';
 import type { QueryListingsDto } from '../listings/dto/query-listings.dto';
+import { geoBounds } from '../listings/geo-bounds';
 import { publicListingWhere } from '../listings/listing-visibility';
 import { PrismaService } from '../prisma/prisma.service';
 import { LISTINGS_CURRENT_ALIAS } from './constants/elasticsearch-indices.constants';
@@ -25,6 +26,23 @@ export function candidateQuery(
   categories?: string[],
 ): estypes.SearchRequest {
   const filters: estypes.QueryDslQueryContainer[] = [];
+  const box = geoBounds(q.bounds);
+  // Lucene quantizes geo points. Expand slightly, then enforce exact SQL bounds.
+  if (box)
+    filters.push({
+      geo_bounding_box: {
+        location: {
+          top_left: {
+            lat: Math.min(90, box.north + 0.000001),
+            lon: Math.max(-180, box.west - 0.000001),
+          },
+          bottom_right: {
+            lat: Math.max(-90, box.south - 0.000001),
+            lon: Math.min(180, box.east + 0.000001),
+          },
+        },
+      },
+    });
   if (categories?.length) filters.push({ terms: { categorySlug: categories } });
   if (q.sellerId) filters.push({ term: { sellerId: q.sellerId } });
   if (q.minPrice != null || q.maxPrice != null)
@@ -43,7 +61,8 @@ export function candidateQuery(
         location: { lat: q.centerLatitude, lon: q.centerLongitude },
       },
     });
-  } else if (q.location) filters.push(contains('locationLabel', q.location));
+  } else if (!box && q.location)
+    filters.push(contains('locationLabel', q.location));
   const keyword = q.search?.trim();
   if (keyword) {
     const should = ['title.raw', 'description.contains', 'locationLabel'].map(
@@ -83,6 +102,13 @@ export function candidateQuery(
 
 @Injectable()
 export class MarketplaceSearch {
+  // Only candidate IDs are cached. Visibility, radius, price and rank are checked
+  // again in PostgreSQL on every request, including cache hits.
+  private readonly cache = new Map<
+    string,
+    { expires: number; versions: Map<string, number> }
+  >();
+  private generation = '';
   private readonly logger = new Logger(MarketplaceSearch.name);
   constructor(
     private readonly elastic: ElasticsearchService,
@@ -92,6 +118,23 @@ export class MarketplaceSearch {
   async candidates(q: QueryListingsDto, categories?: string[]) {
     if (process.env.MARKETPLACE_ELASTICSEARCH_ENABLED !== 'true') return;
     try {
+      const cacheKey = JSON.stringify([q, categories]);
+      if (process.env.SEARCH_SYNC_ENABLED === 'true') {
+        const [state] = await this.db.$queryRaw<
+          { generation: string; pending: boolean }[]
+        >`
+          SELECT COALESCE(max(revision),0)::text AS generation,
+            EXISTS (SELECT 1 FROM "SearchChange" WHERE "completedAt" IS NULL AND kind='listing') AS pending
+          FROM "SearchChange"`;
+        if (state.pending || state.generation !== this.generation) {
+          this.cache.clear();
+          this.generation = state.generation;
+        }
+        if (state.pending) return;
+        const cached = this.cache.get(cacheKey);
+        if (cached && cached.expires > Date.now()) return cached.versions;
+      }
+      const generation = this.generation;
       const [response, publicRows] = await Promise.all([
         this.elastic.search<{ updatedAt: string }>(
           candidateQuery(q, categories),
@@ -123,6 +166,10 @@ export class MarketplaceSearch {
       for (const hit of response.hits.hits) {
         if (!hit._id || !hit._source?.updatedAt) return;
         versions.set(hit._id, Date.parse(hit._source.updatedAt));
+      }
+      if (generation && generation === this.generation) {
+        if (this.cache.size >= 100) this.cache.clear();
+        this.cache.set(cacheKey, { expires: Date.now() + 10000, versions });
       }
       return versions;
     } catch {

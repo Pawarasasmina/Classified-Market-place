@@ -1,16 +1,15 @@
 import { ListingCard } from "@/components/marketplace/listing-card";
 import { requireSessionContext } from "@/lib/auth-dal";
-import { fetchMySavedListings } from "@/lib/marketplace-api";
+import { fetchMySavedListings, fetchSavedSearches } from "@/lib/marketplace-api";
 
-const fallbackSavedSearches = [
-  "2BR apartment in Marina under AED 9k",
-  "Toyota Camry 2020+ under AED 75k",
-  "iPhone 15 Pro Max in Sharjah",
-];
+import { SavedSearches } from "@/components/marketplace/saved-searches";
 
 export default async function SavedPage() {
-  const { accessToken } = await requireSessionContext("/saved");
-  const savedListings = await fetchMySavedListings(accessToken);
+  const { accessToken, user } = await requireSessionContext("/saved");
+  const [savedListings, searches] = await Promise.all([
+    fetchMySavedListings(accessToken),
+    fetchSavedSearches(accessToken).catch(() => null),
+  ]);
 
   return (
     <div className="page">
@@ -43,19 +42,7 @@ export default async function SavedPage() {
         </div>
 
         <aside className="space-y-5">
-          <div className="panel">
-            <p className="section-eyebrow">Saved searches</p>
-            <div className="mt-4 flex flex-wrap gap-3">
-              {fallbackSavedSearches.map((savedSearch) => (
-                <span
-                  key={savedSearch}
-                  className="rounded-md border border-[var(--line)] bg-white px-4 py-2 text-sm text-[var(--muted)]"
-                >
-                  {savedSearch}
-                </span>
-              ))}
-            </div>
-          </div>
+          <SavedSearches searches={searches} verified={user.emailVerified} />
 
           <div className="panel-dark p-6">
             <p className="section-eyebrow">Smart shortlist</p>

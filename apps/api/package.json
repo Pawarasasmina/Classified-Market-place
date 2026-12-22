@@ -16,6 +16,7 @@
     "prestart:prod": "npm run build",
     "start:prod": "node dist/main.js",
     "lint": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",
+    "media:migrate": "ts-node src/media/scripts/migrate-local.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:push": "prisma db push",
@@ -29,6 +30,7 @@
     "es:create-aliases": "ts-node src/search/scripts/create-aliases.ts",
     "es:reindex-listings": "ts-node src/search/scripts/reindex-listings.ts",
     "es:reindex-users": "ts-node src/search/scripts/reindex-users.ts",
+    "es:sync": "ts-node src/search/scripts/sync.ts",
     "es:release": "ts-node src/search/scripts/index-release.ts",
     "es:smoke-search": "ts-node src/search/scripts/smoke-search.ts",
     "test": "jest",
@@ -38,6 +40,7 @@
     "test:e2e": "jest --config ./test/jest-e2e.json"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1195.0",
     "@elastic/elasticsearch": "8.19.1",
     "@nestjs/common": "^11.0.1",
     "@nestjs/config": "^4.0.4",
@@ -58,6 +61,7 @@
     "prisma": "^6.19.3",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
+    "sharp": "^0.35.6",
     "socket.io": "^4.8.3"
   },
   "devDependencies": {

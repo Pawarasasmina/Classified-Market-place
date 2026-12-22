@@ -53,6 +53,10 @@ export class SearchListingsDto extends SearchPaginationDto {
 
   @IsOptional()
   @IsString()
+  bounds?: string;
+
+  @IsOptional()
+  @IsString()
   currency?: string;
 
   @IsOptional()

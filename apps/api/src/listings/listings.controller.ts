@@ -238,7 +238,7 @@ export class ListingsController {
   @UseGuards(JwtAuthGuard)
   @UseInterceptors(
     FileInterceptor('file', {
-      limits: { fileSize: MAX_LISTING_IMAGE_BYTES, files: 1 },
+      limits: { fileSize: MAX_LISTING_IMAGE_BYTES + 1, files: 1 },
     }),
   )
   uploadImage(
@@ -246,7 +246,12 @@ export class ListingsController {
     @Body() dto: UploadListingImageDto,
     @UploadedFile() file?: UploadedImageFile,
   ) {
-    return this.mediaService.uploadListingImage(user, file, dto.listingId);
+    return this.mediaService.uploadListingImage(
+      user,
+      file,
+      dto.listingId,
+      dto.uploadKey,
+    );
   }
 
   @Patch(':id')

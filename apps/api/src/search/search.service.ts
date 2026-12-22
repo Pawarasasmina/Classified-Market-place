@@ -31,18 +31,25 @@ export type SearchModuleStatus = {
   status: 'ready';
 };
 
-export type SearchHealthStatus = {
-  status: 'ok';
-  elasticsearch: true;
-  cluster: {
-    status: ElasticsearchHealthStatus;
-  };
-  aliases: {
-    [LISTINGS_CURRENT_ALIAS]: boolean;
-    [USERS_CURRENT_ALIAS]: boolean;
-  };
-  timestamp: string;
-};
+export type SearchHealthStatus =
+  | {
+      status: 'ok';
+      elasticsearch: false;
+      source: 'postgresql';
+      timestamp: string;
+    }
+  | {
+      status: 'ok';
+      elasticsearch: true;
+      cluster: {
+        status: ElasticsearchHealthStatus;
+      };
+      aliases: {
+        [LISTINGS_CURRENT_ALIAS]: boolean;
+        [USERS_CURRENT_ALIAS]: boolean;
+      };
+      timestamp: string;
+    };
 
 type ListingSearchDocument = {
   id?: string;
@@ -115,7 +122,7 @@ export type UserSearchResponse = {
   };
 };
 
-type AutocompleteSuggestionType = 'listing' | 'user';
+type AutocompleteSuggestionType = 'listing' | 'user' | 'area';
 
 export type AutocompleteSuggestion = {
   type: AutocompleteSuggestionType;
@@ -182,6 +189,15 @@ export class SearchService {
   }
 
   async getHealth(): Promise<SearchHealthStatus> {
+    if (process.env.ELASTICSEARCH_ENABLED === 'false') {
+      await this.prisma.$queryRaw`SELECT 1`;
+      return {
+        status: 'ok',
+        elasticsearch: false,
+        source: 'postgresql',
+        timestamp: new Date().toISOString(),
+      };
+    }
     try {
       const isAvailable = await this.elasticsearchService.isAvailable();
 
@@ -221,10 +237,63 @@ export class SearchService {
     }
   }
 
+  private async areas(
+    dto: AutocompleteQueryDto,
+  ): Promise<AutocompleteSuggestion[]> {
+    if (
+      dto.categoryId ||
+      dto.city ||
+      dto.type === AutocompleteType.USERS ||
+      dto.type === AutocompleteType.LISTINGS ||
+      !this.prisma.geoRegion
+    )
+      return [];
+    const q = dto.q.trim().toLowerCase();
+    const normalize = (text: string) =>
+      text.replace(/[أإآ]/g, 'ا').replace(/[\u064B-\u065F\sـ]/g, '');
+    const needle = normalize(q);
+    if (!needle) return [];
+    const rows: import('@prisma/client').GeoRegion[] =
+      await this.prisma.geoRegion
+        .findMany({ orderBy: { slug: 'asc' } })
+        .catch(() => []);
+    const arabic = /[\u0600-\u06ff]/.test(q);
+    return rows
+      .filter(
+        (r) =>
+          normalize(r.english.toLowerCase()).includes(needle) ||
+          normalize(r.arabic).includes(needle),
+      )
+      .slice(0, 3)
+      .map((r) => ({
+        type: 'area',
+        id: r.slug,
+        label: arabic ? r.arabic : r.english,
+        subtitle: arabic ? r.english : r.arabic,
+        metadata: { bounds: [r.south, r.west, r.north, r.east].join(',') },
+      }));
+  }
+
   async autocomplete(dto: AutocompleteQueryDto): Promise<AutocompleteResponse> {
+    const [areas, result] = await Promise.all([
+      this.areas(dto),
+      this.suggestions(dto),
+    ]);
+    return {
+      ...result,
+      data: [...areas, ...result.data].slice(0, dto.limit ?? 10),
+    };
+  }
+
+  private async suggestions(
+    dto: AutocompleteQueryDto,
+  ): Promise<AutocompleteResponse> {
     const query = dto.q.trim();
     const type = dto.type ?? AutocompleteType.ALL;
     const limit = dto.limit ?? 10;
+    if (process.env.ELASTICSEARCH_ENABLED === 'false') {
+      return this.postgresSuggestions(dto, query, type, limit);
+    }
 
     try {
       const searches: Promise<AutocompleteSuggestion[]>[] = [];
@@ -267,12 +336,16 @@ export class SearchService {
     limit: number,
   ): Promise<AutocompleteResponse> {
     const contains = { contains: query, mode: 'insensitive' as const };
-    const [listings, users] = await Promise.all([
+    const [listings, users]: [
+      { id: string; title: string; category: { name: string } }[],
+      { id: string; displayName: string }[],
+    ] = await Promise.all([
       type === AutocompleteType.USERS
         ? []
         : this.prisma.listing.findMany({
             where: {
               ...publicListingWhere(),
+              seller: { deactivatedAt: null },
               categoryId: dto.categoryId,
               ...(dto.city
                 ? { attributes: { path: ['city'], equals: dto.city } }
@@ -323,9 +396,9 @@ export class SearchService {
   async searchListings(dto: SearchListingsDto): Promise<ListingSearchResponse> {
     const page = dto.page ?? 1;
     const limit = dto.limit ?? 20;
+    const query = buildListingsSearchQuery(dto);
 
     try {
-      const query = buildListingsSearchQuery(dto);
       const response =
         await this.elasticsearchService.search<ListingSearchDocument>(query);
       const data = await this.visibleHits(

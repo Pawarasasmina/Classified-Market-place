@@ -71,6 +71,20 @@ export function validateEnvironment(config: EnvironmentVariables) {
     }
   }
 
+  if (config.ELASTICSEARCH_ENABLED === 'false') {
+    if (
+      config.MARKETPLACE_ELASTICSEARCH_ENABLED === 'true' ||
+      config.SEARCH_SYNC_ENABLED === 'true'
+    ) {
+      errors.push(
+        'Disable marketplace Elasticsearch reads and search sync when Elasticsearch is disabled.',
+      );
+    }
+    if (errors.length)
+      throw new Error(`Environment validation failed: ${errors.join(' ')}`);
+    return config;
+  }
+
   for (const key of requiredElasticsearchVariables) {
     if (!readRequired(config, key)) {
       errors.push(`${key} is required.`);

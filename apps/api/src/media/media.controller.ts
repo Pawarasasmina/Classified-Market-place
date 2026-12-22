@@ -47,7 +47,7 @@ export class MediaController {
   @Roles(...rolesForPermission('BOOSTS_WRITE'))
   @UseInterceptors(
     FileInterceptor('file', {
-      limits: { fileSize: MAX_LISTING_IMAGE_BYTES, files: 1 },
+      limits: { fileSize: MAX_LISTING_IMAGE_BYTES + 1, files: 1 },
     }),
   )
   uploadAdvertisementBannerImage(

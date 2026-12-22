@@ -41,7 +41,9 @@ export class LocalImageStorageAdapter implements ImageStorageAdapter {
     },
   ): Promise<StoredImage> {
     const extension = extensionForMimeType(input.mimeType);
-    const fileName = `${input.assetId ?? randomUUID()}.${extension}`;
+    const id = input.assetId ?? randomUUID();
+    const fileName = id + '.photo.' + extension;
+    const thumbName = id + '.thumb.webp';
     const uploadRoot =
       process.env[options.uploadDirEnvKey] ??
       join(
@@ -51,12 +53,22 @@ export class LocalImageStorageAdapter implements ImageStorageAdapter {
     const storageKey = `${options.directoryName}/${fileName}`;
 
     await mkdir(uploadRoot, { recursive: true });
-    const temp = join(uploadRoot, randomUUID() + '.part');
-    await writeFile(temp, input.buffer);
-    await rename(temp, join(uploadRoot, fileName));
+    const save = async (name: string, data: Buffer) => {
+      const temp = join(uploadRoot, randomUUID() + '.part');
+      await writeFile(temp, data);
+      await rename(temp, join(uploadRoot, name));
+    };
+    await save(thumbName, input.thumbnail);
+    await save(fileName, input.buffer);
 
     return {
       url: `${getPublicApiBaseUrl()}/uploads/${storageKey}`,
+      thumbnailUrl:
+        getPublicApiBaseUrl() +
+        '/uploads/' +
+        options.directoryName +
+        '/' +
+        thumbName,
       storageKey,
       provider: 'local',
     };

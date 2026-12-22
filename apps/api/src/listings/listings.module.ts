@@ -1,3 +1,6 @@
+import { SavedSearchesController } from './saved-searches.controller';
+import { SavedSearchesService } from './saved-searches.service';
+import { MailModule } from '../mail/mail.module';
 import { Module } from '@nestjs/common';
 import { MediaModule } from '../media/media.module';
 import { NotificationsModule } from '../notifications/notifications.module';
@@ -10,13 +13,14 @@ import { ListingsService } from './listings.service';
 @Module({
   imports: [
     MediaModule,
+    MailModule,
     NotificationsModule,
     PaymentsModule,
     SearchModule,
     SellerProfilesModule,
   ],
-  controllers: [ListingsController],
-  providers: [ListingsService],
+  controllers: [ListingsController, SavedSearchesController],
+  providers: [ListingsService, SavedSearchesService],
   exports: [ListingsService],
 })
 export class ListingsModule {}

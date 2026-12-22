@@ -1,3 +1,5 @@
+import { rejectUpload } from './image-storage.provider';
+import { preparePhoto } from './file-safety';
 import { hasAdminPermission } from '../common/admin-permissions';
 import {
   BadRequestException,
@@ -124,6 +126,7 @@ export class MediaService {
     listingId?: string,
     uploadKey?: string,
   ) {
+    if (this.imageStorage.uploadsDisabled) rejectUpload();
     if (!file?.buffer || !file.mimetype) {
       throw new BadRequestException('Choose an image file to upload');
     }
@@ -180,6 +183,7 @@ export class MediaService {
     actor: string | MediaUploadActor,
     file: UploadedImageFile | undefined,
   ) {
+    if (this.imageStorage.uploadsDisabled) rejectUpload();
     if (!file?.buffer || !file.mimetype) {
       throw new BadRequestException('Choose an image file to upload');
     }
@@ -199,6 +203,7 @@ export class MediaService {
     dataUrl: string,
     originalName?: string,
   ) {
+    if (this.imageStorage.uploadsDisabled) rejectUpload();
     const image = parseImageDataUrl(dataUrl);
 
     return this.createListingImageAsset(userId, {
@@ -272,12 +277,18 @@ export class MediaService {
       listingId?: string;
     },
   ) {
+    const photo = {
+      ...input,
+      ...(await preparePhoto(input.buffer, input.mimeType)),
+    };
     const stored =
       purpose === 'advertisement-banner'
-        ? await this.imageStorage.storeAdvertisementBannerImage(input)
-        : await this.imageStorage.storeListingImage(input);
+        ? await this.imageStorage.storeAdvertisementBannerImage(photo)
+        : await this.imageStorage.storeListingImage(photo);
     const metadata: Prisma.InputJsonObject = {
       storageProvider: stored.provider,
+      thumbnailUrl: stored.thumbnailUrl,
+      storedByteSize: photo.buffer.byteLength,
       purpose,
       ...(input.originalName ? { originalName: input.originalName } : {}),
     };

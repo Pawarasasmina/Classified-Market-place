@@ -430,7 +430,7 @@ function AlertSettings({
                 />
                 {
                   {
-                    priceDrops: "Saved listing price drops",
+                    priceDrops: "Price drops for saved listings and searches",
                     expiry: "24-hour listing and boost reminders",
                     whatsappLeads: "WhatsApp buyer enquiries",
                     whatsappOffers: "WhatsApp offers",

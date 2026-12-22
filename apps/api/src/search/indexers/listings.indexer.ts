@@ -42,16 +42,15 @@ export class ListingsIndexer {
   }
 
   async indexListing(listing: unknown): Promise<void> {
+    if (
+      process.env.ELASTICSEARCH_ENABLED === 'false' ||
+      process.env.SEARCH_SYNC_ENABLED === 'true'
+    )
+      return;
     const id = this.readString(this.toRecord(listing)?.id);
     if (!id) throw new Error('Missing listing id');
-    const current = await this.prisma.listing.findUnique({
-      where: { id, ...publicListingWhere() },
-      include: listingReindexInclude,
-    });
-    if (!current) return this.deleteListing(id);
-    listing = current;
-    const document = this.mapListingToDocument(listing);
-
+    const document = await this.currentDocument(id);
+    if (!document) return this.deleteListing(id);
     try {
       await this.elasticsearchService.indexDocument<ListingSearchDocument>({
         index: LISTINGS_CURRENT_ALIAS,
@@ -66,7 +65,22 @@ export class ListingsIndexer {
     }
   }
 
+  async currentDocument(id: string) {
+    const current = await this.prisma.listing.findUnique({
+      where: { id, ...publicListingWhere(), seller: { deactivatedAt: null } },
+      include: listingReindexInclude,
+    });
+    if (!current) return null;
+    const listing = current;
+    return this.mapListingToDocument(listing);
+  }
+
   async deleteListing(listingId: string): Promise<void> {
+    if (
+      process.env.ELASTICSEARCH_ENABLED === 'false' ||
+      process.env.SEARCH_SYNC_ENABLED === 'true'
+    )
+      return;
     const id = listingId.trim();
 
     if (!id) {
@@ -149,7 +163,11 @@ export class ListingsIndexer {
     this.assignIfDefined(document, 'currency', currency?.toUpperCase());
     this.assignIfDefined(document, 'status', status);
     this.assignIfDefined(document, 'location', location);
-    this.assignIfDefined(document, 'locationLabel', this.readString(source.location));
+    this.assignIfDefined(
+      document,
+      'locationLabel',
+      this.readString(source.location),
+    );
     this.assignIfDefined(document, 'city', city);
     this.assignIfDefined(document, 'area', area);
     this.assignIfDefined(document, 'attributes', attributes);

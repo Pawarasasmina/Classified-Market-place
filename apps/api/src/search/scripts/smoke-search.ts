@@ -48,6 +48,7 @@ async function main() {
       ]);
 
     if (
+      !health.elasticsearch ||
       autocomplete.meta.source !== 'elasticsearch' ||
       !['green', 'yellow'].includes(health.cluster.status) ||
       !Object.values(health.aliases).every(Boolean)
