@@ -1,0 +1,10 @@
+services:
+  clamav:
+    image: clamav/clamav:stable
+    ports:
+      - "127.0.0.1:3310:3310"
+    volumes:
+      - signatures:/var/lib/clamav
+    restart: unless-stopped
+volumes:
+  signatures:

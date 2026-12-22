@@ -1,3 +1,5 @@
+import { SearchSync } from './search-sync';
+import { SearchSyncController } from './search-sync.controller';
 import { MarketplaceSearch } from './marketplace-search';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
@@ -12,9 +14,10 @@ import { SearchService } from './search.service';
 
 @Module({
   imports: [ConfigModule],
-  controllers: [SearchController],
+  controllers: [SearchController, SearchSyncController],
   providers: [
     MarketplaceSearch,
+    SearchSync,
     SearchService,
     ElasticsearchService,
     ListingsIndexer,
@@ -25,6 +28,7 @@ import { SearchService } from './search.service';
   ],
   exports: [
     MarketplaceSearch,
+    SearchSync,
     SearchService,
     ElasticsearchService,
     ListingsIndexer,

@@ -5,7 +5,8 @@ import { useRouter } from "next/navigation";
 
 type Suggestion = {
   id: string;
-  type: "listing" | "user";
+  type: "listing" | "user" | "area";
+  metadata?: { bounds?: string };
   label: string;
   subtitle?: string;
 };
@@ -14,12 +15,14 @@ export function SearchKeyword({
   value,
   onChange,
   onSelect,
+  onArea,
   placeholder,
   className,
 }: {
   value?: string;
   onChange?: (value: string) => void;
   onSelect?: (value: string) => void;
+  onArea?: (bounds: string, label: string) => void;
   placeholder: string;
   className?: string;
 }) {
@@ -63,6 +66,15 @@ export function SearchKeyword({
   }
   function choose(item: Suggestion) {
     setFocused(false);
+    if (item.type === "area" && item.metadata?.bounds) {
+      const bounds = item.metadata.bounds;
+      if (onArea) onArea(bounds, item.label);
+      else {
+        const [s,w,n,e] = bounds.split(",").map(Number);
+        router.push("/search?" + new URLSearchParams({bounds, location: item.label, lat: String((s+n)/2), lng: String((w+e)/2)}));
+      }
+      return;
+    }
     if (item.type === "user") {
       router.push("/sellers/" + encodeURIComponent(item.id));
       return;
@@ -135,9 +147,9 @@ export function SearchKeyword({
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => choose(item)}
             >
-              <span className="truncate font-semibold">{item.label}</span>
+              <span dir="auto" className="truncate font-semibold">{item.label}</span>
               <span className="max-w-[36%] truncate text-xs text-slate-500">
-                {item.type === "user" ? "Profile" : item.subtitle || "Listing"}
+                {item.type === "user" ? "Profile" : item.type === "area" ? "Area · " + item.subtitle : item.subtitle || "Listing"}
               </span>
             </li>
           ))}

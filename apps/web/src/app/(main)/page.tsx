@@ -140,7 +140,7 @@ function HomeListingTile({
   customerPreview: boolean;
   showCategory?: boolean;
 }) {
-  const media = getListingMedia(listing);
+  const media = getListingMedia(listing, true);
 
   return (
     <article className="home-listing-tile">

@@ -24,7 +24,10 @@ export function VerifyForm({
     verifyPhoneAction,
     initialState
   );
-  const [requestState, requestFormAction, requestPending] = useActionState(
+  const [requestState, requestFormAction, requestPending] = useActionState<
+    FormActionState & { sentTo?: string },
+    FormData
+  >(
     requestPhoneOtpAction,
     initialState
   );
@@ -68,8 +71,7 @@ export function VerifyForm({
             className="surface-input w-full text-sm tracking-[0.4em]"
           />
           <p className="text-sm text-[var(--muted)]">
-            Request a code first. In dev OTP mode, the preview code appears here;
-            with Twilio enabled, the code is sent by SMS.
+            Select Send / resend code, then enter the latest six-digit code.
           </p>
           {verifyState.fieldErrors?.otpCode ? (
             <p className="text-sm text-[#b93820]">{verifyState.fieldErrors.otpCode}</p>
@@ -77,8 +79,14 @@ export function VerifyForm({
         </label>
       </div>
 
-      {requestState.message ? (
-        <p className="mt-4 rounded-md border border-[rgba(31,107,90,0.18)] bg-[rgba(239,250,246,0.95)] px-4 py-3 text-sm text-[var(--success)]">
+      {!requestPending && requestState.message &&
+      (!requestState.sentTo || requestState.sentTo === phone.trim()) ? (
+        <p
+          role={requestState.sentTo ? "status" : "alert"}
+          className={requestState.sentTo
+            ? "mt-4 rounded-md border border-[rgba(31,107,90,0.18)] bg-[rgba(239,250,246,0.95)] px-4 py-3 text-sm text-[var(--success)]"
+            : "mt-4 rounded-md border border-[rgba(185,56,32,0.18)] bg-[rgba(255,243,240,0.95)] px-4 py-3 text-sm text-[#8f2e1c]"}
+        >
           {requestState.message}
         </p>
       ) : null}

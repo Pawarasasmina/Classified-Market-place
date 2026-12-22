@@ -26,8 +26,14 @@ export class ElasticsearchService {
 
   constructor(
     @Inject(ELASTICSEARCH_CLIENT)
-    private readonly client: Client,
+    private readonly connection: Client | null,
   ) {}
+
+  private get client() {
+    if (!this.connection)
+      throw new ServiceUnavailableException('Elasticsearch is disabled');
+    return this.connection;
+  }
 
   async ping(): Promise<boolean> {
     try {
@@ -127,14 +133,44 @@ export class ElasticsearchService {
     params: DeleteDocumentParams,
   ): Promise<estypes.DeleteResponse> {
     try {
-      return await this.client.delete({
-        index: params.index,
-        id: params.id,
-        refresh: 'wait_for',
-      });
+      const result = await this.client.delete(
+        {
+          index: params.index,
+          id: params.id,
+          refresh: 'wait_for',
+        },
+        { ignore: [404] },
+      );
+      if (result.result !== 'deleted' && result.result !== 'not_found')
+        throw new Error('Missing search alias');
+      return result;
     } catch (error) {
       this.handleElasticsearchError(error, 'delete document');
     }
+  }
+
+  async syncBatch(
+    changes: { index: string; id: string; document: object | null }[],
+  ) {
+    const operations: object[] = [];
+    for (const { index, id, document } of changes) {
+      const target = { _index: index, _id: id };
+      if (document) operations.push({ index: target }, document);
+      else operations.push({ delete: target });
+    }
+    const result = await this.client.bulk({
+      operations,
+      refresh: true,
+      require_alias: true,
+    });
+    return result.items.map((item) => {
+      const action = item.index ?? item.delete;
+      return (
+        !!action &&
+        !action.error &&
+        (action.status < 300 || action.result === 'not_found')
+      );
+    });
   }
 
   async backfill(index: string, documents: { id: string }[]) {

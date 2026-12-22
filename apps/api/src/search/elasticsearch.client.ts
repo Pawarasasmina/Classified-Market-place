@@ -44,11 +44,13 @@ export function getElasticsearchClientOptions(
   };
 }
 
-export const elasticsearchClientProvider: Provider<Client> = {
+export const elasticsearchClientProvider: Provider<Client | null> = {
   provide: ELASTICSEARCH_CLIENT,
   inject: [ConfigService],
   useFactory: (configService: ConfigService) =>
-    createElasticsearchClient(getElasticsearchClientOptions(configService)),
+    configService.get<string>('ELASTICSEARCH_ENABLED') === 'false'
+      ? null
+      : createElasticsearchClient(getElasticsearchClientOptions(configService)),
 };
 
 function getRequiredConfigValue(configService: ConfigService, key: string) {

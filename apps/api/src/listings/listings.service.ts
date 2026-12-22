@@ -51,6 +51,7 @@ import { SaveListingDraftDto } from './dto/save-listing-draft.dto';
 import { UpdateListingDto } from './dto/update-listing.dto';
 import { UpdateListingPriorityOverrideDto } from './dto/update-listing-priority-override.dto';
 import { UpdatePriorityRuleDto } from './dto/update-priority-rule.dto';
+import { geoBounds } from './geo-bounds';
 import { publicListingWhere, settledListingFee } from './listing-visibility';
 import { defaultListings, demoSellers } from './listings.seed';
 
@@ -854,6 +855,12 @@ function compareListingsByQuerySort(
   second: RankedListingWithIncludes,
   query: QueryListingsDto,
 ) {
+  if (query.sort === 'distance') {
+    const distance = (row: RankedListingWithIncludes) =>
+      row.latitude == null || row.longitude == null ? Infinity :
+      calculateDistanceKilometers(query.centerLatitude!, query.centerLongitude!, row.latitude, row.longitude);
+    return distance(first) - distance(second);
+  }
   if (query.sort === 'price_asc' || query.sort === 'price_desc') {
     const firstPrice = Number(first.price);
     const secondPrice = Number(second.price);
@@ -2364,42 +2371,18 @@ export class ListingsService implements OnModuleInit, OnModuleDestroy {
     return updatedDraft;
   }
 
-  async findAll(
+  private listingWhere(
     query: QueryListingsDto,
+    categorySlugs: string[] | undefined,
+    now: Date,
     includeHidden = false,
-    reportSource?: (source: string) => void,
-    useIndex = true,
+    candidates?: Map<string, number>,
   ) {
-    if (query.radiusKilometers != null && !hasCoordinateRadiusFilter(query)) {
-      throw new BadRequestException(
-        'A radius requires both center coordinates',
-      );
-    }
-    const scope = query.categorySlug
-      ? this.getCategorySlugScope(query.categorySlug)
-      : Promise.resolve(undefined);
-    const [categorySlugs, priorityRules, candidates] = await Promise.all([
-      scope,
-      this.getActivePriorityRuleWeights(),
-      useIndex && !includeHidden && query.sort && this.marketplaceSearch
-        ? scope.then((categories) =>
-            this.marketplaceSearch!.candidates(query, categories),
-          )
-        : undefined,
-      this.expireDueListings(),
-    ]);
-    reportSource?.(candidates ? 'elasticsearch' : 'postgresql');
-    const attributeFilters = parseAttributeFilterPayload(
-      query.attributeFilters,
-    );
-    const hasAttributeFilters = Object.keys(attributeFilters).length > 0;
     const hasCoordinateRadius = hasCoordinateRadiusFilter(query);
-    const supplements = {
-      includeAnalytics: query.includeAnalytics !== false,
-      includeSellerRatings: query.includeSellerRatings !== false,
-    };
-    const now = new Date();
-    const take = query.take ?? 25;
+    const box = geoBounds(query.bounds);
+    if (query.sort === 'distance' && (query.centerLatitude == null || query.centerLongitude == null)) {
+      throw new BadRequestException('Distance sort requires a map center');
+    }
     const where: Prisma.ListingWhereInput = {
       ...(includeHidden
         ? query.status
@@ -2414,7 +2397,7 @@ export class ListingsService implements OnModuleInit, OnModuleDestroy {
             },
           }
         : {}),
-      ...(query.location && !hasCoordinateRadius
+      ...(query.location && !box && !hasCoordinateRadius
         ? {
             location: {
               contains: query.location,
@@ -2460,13 +2443,75 @@ export class ListingsService implements OnModuleInit, OnModuleDestroy {
               ],
             }
           : {}),
-      ...(hasCoordinateRadius
-        ? {
-            latitude: { not: null },
-            longitude: { not: null },
-          }
+      ...(box ? {
+        latitude: { gte: box.south, lte: box.north },
+        longitude: { gte: box.west, lte: box.east },
+      } : hasCoordinateRadius || query.sort === 'distance'
+        ? { latitude: { not: null }, longitude: { not: null } }
         : {}),
     };
+
+    return where;
+  }
+
+  async savedSearchMatches(userId: string, query: QueryListingsDto) {
+    const categories = query.categorySlug
+      ? await this.getCategorySlugScope(query.categorySlug)
+      : undefined;
+    const attrs = parseAttributeFilterPayload(query.attributeFilters);
+    const rows = await this.prisma.listing.findMany({
+      where: {
+        ...this.listingWhere(query, categories, new Date()),
+        sellerId: { not: userId },
+        seller: { deactivatedAt: null },
+      },
+      select: {
+        id: true, title: true, price: true, currency: true, updatedAt: true,
+        attributes: true, latitude: true, longitude: true,
+      },
+    });
+    return filterListingsByCoordinateRadius(rows, query).filter((row) =>
+      listingMatchesAttributeFilters(row, attrs),
+    );
+  }
+
+  async findAll(
+    query: QueryListingsDto,
+    includeHidden = false,
+    reportSource?: (source: string) => void,
+    useIndex = true,
+  ) {
+    if (query.radiusKilometers != null && !hasCoordinateRadiusFilter(query)) {
+      throw new BadRequestException(
+        'A radius requires both center coordinates',
+      );
+    }
+    const scope = query.categorySlug
+      ? this.getCategorySlugScope(query.categorySlug)
+      : Promise.resolve(undefined);
+    const [categorySlugs, priorityRules, candidates] = await Promise.all([
+      scope,
+      this.getActivePriorityRuleWeights(),
+      useIndex && !includeHidden && query.sort && this.marketplaceSearch
+        ? scope.then((categories) =>
+            this.marketplaceSearch!.candidates(query, categories),
+          )
+        : undefined,
+      this.expireDueListings(),
+    ]);
+    reportSource?.(candidates ? 'elasticsearch' : 'postgresql');
+    const attributeFilters = parseAttributeFilterPayload(
+      query.attributeFilters,
+    );
+    const hasAttributeFilters = Object.keys(attributeFilters).length > 0;
+    const hasCoordinateRadius = hasCoordinateRadiusFilter(query);
+    const supplements = {
+      includeAnalytics: query.includeAnalytics !== false,
+      includeSellerRatings: query.includeSellerRatings !== false,
+    };
+    const now = new Date();
+    const take = query.take ?? 25;
+    const where = this.listingWhere(query, categorySlugs, now, includeHidden, candidates);
 
     const orderBy: Prisma.ListingOrderByWithRelationInput =
       query.sort === 'price_asc'
@@ -2511,6 +2556,7 @@ export class ListingsService implements OnModuleInit, OnModuleDestroy {
     }
 
     const hasExplicitSearchFilters =
+      Boolean(query.bounds) ||
       Boolean(query.sellerId) ||
       Boolean(query.categorySlug) ||
       Boolean(query.search) ||
@@ -2611,6 +2657,7 @@ export class ListingsService implements OnModuleInit, OnModuleDestroy {
         if (
           query.sort &&
           query.sort !== 'recommended' &&
+          query.sort !== 'distance' &&
           matches.length === take &&
           compareListingsByQuerySort(matches[take - 1], last, query) < 0
         )

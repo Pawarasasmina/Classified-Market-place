@@ -401,12 +401,6 @@ export const listings: Listing[] = [
   },
 ];
 
-export const savedSearches = [
-  { id: "save-1", label: "2BR apartment in Marina under AED 9k" },
-  { id: "save-2", label: "Toyota Camry 2020+ under AED 75k" },
-  { id: "save-3", label: "iPhone 15 Pro Max in Sharjah" },
-];
-
 export const conversations: Conversation[] = [
   {
     id: "conv-1",
@@ -486,7 +480,6 @@ export const phaseOneHighlights = [
 export const quickStats = [
   { label: "Live listings", value: "4,800+" },
   { label: "Open conversations", value: "38" },
-  { label: "Saved searches", value: String(savedSearches.length) },
   { label: "Moderation queue", value: "17 open" },
 ];
 

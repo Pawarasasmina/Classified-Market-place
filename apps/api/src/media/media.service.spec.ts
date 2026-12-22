@@ -1,8 +1,17 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
+import sharp from 'sharp';
 import { MediaService } from './media.service';
 
 describe('MediaService', () => {
-  const jpegBuffer = Buffer.from([0xff, 0xd8, 0xff, 0x00]);
+  let jpegBuffer: Buffer;
+  beforeAll(async () => {
+    jpegBuffer = await sharp({
+      create: { width: 8, height: 8, channels: 3, background: 'red' },
+    })
+      .jpeg()
+      .toBuffer();
+  });
   let prisma: {
     mediaAsset: {
       upsert: jest.Mock;
@@ -23,16 +32,25 @@ describe('MediaService', () => {
   beforeEach(() => {
     prisma = {
       mediaAsset: {
-        upsert: jest.fn().mockImplementation(({ create }) => create),
-        create: jest.fn().mockImplementation(({ data }) => ({
-          id: 'asset-1',
-          uploadedById: data.uploadedById,
-          listingId: data.listingId ?? null,
-          type: data.type,
-          url: data.url,
-          mimeType: data.mimeType,
-          byteSize: data.byteSize,
-        })),
+        upsert: jest
+          .fn()
+          .mockImplementation(
+            ({ create }: { create: Prisma.MediaAssetUncheckedCreateInput }) =>
+              create,
+          ),
+        create: jest
+          .fn()
+          .mockImplementation(
+            ({ data }: { data: Prisma.MediaAssetUncheckedCreateInput }) => ({
+              id: 'asset-1',
+              uploadedById: data.uploadedById,
+              listingId: data.listingId ?? null,
+              type: data.type,
+              url: data.url,
+              mimeType: data.mimeType,
+              byteSize: data.byteSize,
+            }),
+          ),
         findUnique: jest.fn(),
         updateMany: jest.fn(),
       },
@@ -72,7 +90,8 @@ describe('MediaService', () => {
 
     expect(storage.storeListingImage).toHaveBeenCalledWith(
       expect.objectContaining({
-        buffer: jpegBuffer,
+        thumbnail: expect.any(Buffer) as Buffer,
+        buffer: expect.any(Buffer) as Buffer,
         mimeType: 'image/jpeg',
         originalName: 'phone.jpg',
       }),
@@ -131,7 +150,8 @@ describe('MediaService', () => {
 
     expect(storage.storeAdvertisementBannerImage).toHaveBeenCalledWith(
       expect.objectContaining({
-        buffer: jpegBuffer,
+        thumbnail: expect.any(Buffer) as Buffer,
+        buffer: expect.any(Buffer) as Buffer,
         mimeType: 'image/jpeg',
         originalName: 'banner.jpg',
       }),
@@ -216,7 +236,7 @@ describe('MediaService', () => {
           mimeType: 'image/jpeg',
           byteSize: jpegBuffer.byteLength,
           type: 'IMAGE',
-        }),
+        }) as unknown,
       }),
     );
   });

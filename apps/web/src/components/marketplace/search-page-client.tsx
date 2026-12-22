@@ -1,5 +1,8 @@
 "use client";
 
+import { SaveSearchButton } from "@/components/marketplace/saved-searches";
+import type { SearchCriteria } from "@/lib/saved-searches";
+import dynamic from "next/dynamic";
 import { SearchKeyword } from "@/components/marketplace/search-keyword";
 import Link from "next/link";
 import { ListingImage } from "@/components/marketplace/listing-image";
@@ -29,7 +32,11 @@ import type {
 } from "@/lib/marketplace";
 import { mapListing } from "@/lib/marketplace";
 
+const ResultsMap = dynamic(() => import("./results-map"), { ssr: false, loading: () => <p role="status">Loading map…</p> });
+
 type SearchPageClientProps = {
+  initialMap: boolean;
+  criteria: SearchCriteria;
   recoverListings: boolean;
   filterError?: string;
   apiBaseUrl: string;
@@ -43,7 +50,7 @@ type SearchPageClientProps = {
   radiusKilometers: number | null;
   minPrice: string;
   maxPrice: string;
-  sort: "recommended" | "newest" | "price_asc" | "price_desc";
+  sort: "recommended" | "newest" | "price_asc" | "price_desc" | "distance";
   attributeValues: Record<string, string>;
   customerPreview: boolean;
   isShowingRelatedListings: boolean;
@@ -51,6 +58,7 @@ type SearchPageClientProps = {
 };
 
 type SearchDraftState = {
+  bounds?: string;
   q: string;
   location: string;
   latitude: number | null;
@@ -58,7 +66,7 @@ type SearchDraftState = {
   radiusKilometers: number | null;
   minPrice: string;
   maxPrice: string;
-  sort: "recommended" | "newest" | "price_asc" | "price_desc";
+  sort: "recommended" | "newest" | "price_asc" | "price_desc" | "distance";
   category: string;
   attributeValues: Record<string, string>;
 };
@@ -144,7 +152,7 @@ function SearchResultCard({
   listing: MarketplaceListing;
   customerPreview: boolean;
 }) {
-  const media = getListingMedia(listing);
+  const media = getListingMedia(listing, true);
   const href = previewHref(`/listings/${listing.id}`, customerPreview);
   const resolvedLocation = useResolvedLocationLabel({
     location: listing.location,
@@ -250,7 +258,7 @@ function SearchResultCardModern({
   listing: MarketplaceListing;
   customerPreview: boolean;
 }) {
-  const media = getListingMedia(listing);
+  const media = getListingMedia(listing, true);
   const href = previewHref(`/listings/${listing.id}`, customerPreview);
   const features = listing.featureBullets.filter(
     (feature) => feature !== listing.status && feature !== listing.location,
@@ -444,6 +452,8 @@ function AttributeInput({
 }
 
 export function SearchPageClient({
+  initialMap,
+  criteria,
   recoverListings: shouldRecoverListings,
   filterError,
   apiBaseUrl,
@@ -465,11 +475,13 @@ export function SearchPageClient({
 }: SearchPageClientProps) {
   const router = useRouter();
   const pathname = usePathname();
+  const [mapOpen, setMapOpen] = useState(initialMap);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isNavigating, startNavigation] = useTransition();
   const [resolvedListings, setResolvedListings] = useState<MarketplaceListing[]>([]);
-  const [isRecoveringListings, setIsRecoveringListings] = useState(false);
+  const [isRecoveringListings, setIsRecoveringListings] = useState(shouldRecoverListings);
   const [draft, setDraft] = useState<SearchDraftState>({
+    bounds: criteria.bounds,
     q: query,
     location,
     latitude,
@@ -481,32 +493,6 @@ export function SearchPageClient({
     category: selectedCategorySlug ?? "",
     attributeValues,
   });
-
-  useEffect(() => {
-    setDraft({
-      q: query,
-      location,
-      latitude,
-      longitude,
-      radiusKilometers,
-      minPrice,
-      maxPrice,
-      sort,
-      category: selectedCategorySlug ?? "",
-      attributeValues,
-    });
-  }, [
-    attributeValues,
-    latitude,
-    location,
-    longitude,
-    maxPrice,
-    minPrice,
-    query,
-    radiusKilometers,
-    selectedCategorySlug,
-    sort,
-  ]);
 
   const resolvedDraftLocation = useResolvedLocationLabel({
     location: draft.location,
@@ -544,20 +530,15 @@ export function SearchPageClient({
   const breadcrumb = buildCategoryPath(selectedCategory, categoryBySlug);
 
   useEffect(() => {
-    if (!shouldRecoverListings) {
-      setIsRecoveringListings(false);
-      return;
-    }
+    if (!shouldRecoverListings) return;
 
     const controller = new AbortController();
 
     async function recoverListings() {
-      setResolvedListings([]);
-      setIsRecoveringListings(true);
-
       try {
         const params = new URLSearchParams();
 
+        if (criteria.bounds) params.set("bounds", criteria.bounds);
         if (query.trim()) {
           params.set("search", query.trim());
         }
@@ -638,6 +619,7 @@ export function SearchPageClient({
     };
   }, [
     apiBaseUrl,
+    criteria.bounds,
     attributeValues,
     categoryBySlug,
     shouldRecoverListings,
@@ -694,6 +676,8 @@ export function SearchPageClient({
   function buildHref(nextState: SearchDraftState) {
     const params = new URLSearchParams();
 
+    if (mapOpen) params.set("map", "1");
+    if (nextState.bounds) params.set('bounds', nextState.bounds);
     if (nextState.q.trim()) params.set("q", nextState.q.trim());
     if (nextState.category) params.set("category", nextState.category);
     if (nextState.location.trim()) params.set("location", nextState.location.trim());
@@ -769,9 +753,17 @@ export function SearchPageClient({
     });
   }
 
+  function chooseArea(bounds: string, label: string, clearKeyword = false) {
+    const [s,w,n,e] = bounds.split(",").map(Number);
+    navigate({...draft, bounds, location: label, q: clearKeyword ? "" : draft.q,
+      latitude: (s+n)/2, longitude: (w+e)/2, radiusKilometers: null});
+  }
+
   function handleLocationApply(value: LocationRadiusValue) {
     const nextState = {
       ...draft,
+      bounds: undefined,
+      sort: value.latitude == null && draft.sort === "distance" ? "recommended" as const : draft.sort,
       location: value.location,
       latitude: value.latitude,
       longitude: value.longitude,
@@ -786,6 +778,8 @@ export function SearchPageClient({
       ...current,
       q: "",
       location: "",
+      bounds: undefined,
+      sort: current.sort === "distance" ? "recommended" : current.sort,
       latitude: null,
       longitude: null,
       radiusKilometers: null,
@@ -799,7 +793,7 @@ export function SearchPageClient({
     <div className="page grid gap-6">
       <form className="flex items-center gap-2" onSubmit={(event)=>{event.preventDefault();handleApply()}}>
         <SearchKeyword value={draft.q} onChange={q=>setDraft(current=>({...current,q}))}
-          onSelect={q=>navigate({...draft,q})} placeholder="Search listings or sellers" className={inputClassName} />
+          onSelect={q=>navigate({...draft,q})} onArea={(box, label) => chooseArea(box, label, true)} placeholder="Search listings, areas or sellers" className={inputClassName} />
         <button type="submit" className="action-primary px-5 py-3 text-sm font-bold">Search</button>
       </form>
       <section className="grid gap-2 overflow-hidden rounded-[1.65rem] border border-[var(--line)] bg-[var(--surface)] p-4 shadow-[0_24px_56px_rgba(15,23,42,0.08)]">
@@ -894,6 +888,7 @@ export function SearchPageClient({
                 }}
                 className="h-auto border-0 bg-transparent px-0 py-0 text-[1.02rem] text-[var(--foreground)] outline-none"
               >
+                <option value="distance" disabled={draft.latitude == null || draft.longitude == null}>Nearest first{draft.latitude == null ? " · choose a pin or area" : ""}</option>
                 <option value="newest">Newest</option>
                 <option value="recommended">Recommended</option>
                 <option value="price_asc">Low to high</option>
@@ -953,6 +948,11 @@ export function SearchPageClient({
               {!isShowingRelatedListings && visibleListings.length === 1 ? "" : "s"}
             </p>
           </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button className="action-secondary px-4 py-2 text-sm font-bold" type="button" aria-pressed={mapOpen} onClick={()=>setMapOpen(!mapOpen)}>{mapOpen ? "List view" : "Map view"}</button>
+            {criteria.bounds && <button type="button" className="text-sm font-semibold text-[var(--brand)]" onClick={()=>handleLocationApply({location:"",latitude:null,longitude:null,radiusKilometers:null})}>Clear area</button>}
+          </div>
+          {!filterError && <SaveSearchButton key={JSON.stringify(criteria)} criteria={criteria} />}
           {subcategoryNodes.length ? (
             <div className="flex max-w-full flex-wrap gap-1.5">
               {subcategoryNodes.map((category) => (
@@ -1012,6 +1012,8 @@ export function SearchPageClient({
           <p role="alert" className="rounded-xl border border-[var(--line)] p-5">
             {filterError}
           </p>
+        ) : mapOpen && !isRecoveringListings ? (
+          <ResultsMap listings={visibleListings} criteria={criteria} onArea={chooseArea} customerPreview={customerPreview} />
         ) : visibleListings.length ? (
           visibleListings.map((listing) => (
             <SearchResultCardModern

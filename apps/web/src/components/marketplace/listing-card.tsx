@@ -12,7 +12,7 @@ export function ListingCard({
   customerView?: boolean;
 }) {
   const listingHref = `/listings/${listing.id}${customerView ? "?view=customer" : ""}`;
-  const media = getListingMedia(listing);
+  const media = getListingMedia(listing, true);
   const sellerRatingLabel =
     listing.sellerRatingCount && listing.sellerAverageRating != null
       ? `${listing.sellerAverageRating.toFixed(1)} / 5 (${listing.sellerRatingCount} ratings, ${listing.sellerReviewCount ?? 0} reviews)`

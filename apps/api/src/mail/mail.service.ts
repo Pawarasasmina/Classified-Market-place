@@ -15,6 +15,7 @@ type SendAuthEmailInput = {
 };
 
 export type SendMailInput = {
+  idempotencyKey?: string;
   to: string | string[];
   subject: string;
   text: string;
@@ -269,6 +270,7 @@ export class MailService {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${apiKey}`,
+        ...(input.idempotencyKey ? { 'Idempotency-Key': input.idempotencyKey } : {}),
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({

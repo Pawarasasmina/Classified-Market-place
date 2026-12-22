@@ -35,10 +35,10 @@ describe('image storage provider', () => {
   });
 
   it('fails fast when an unimplemented storage driver is configured', () => {
-    process.env.MEDIA_STORAGE_DRIVER = 's3';
+    process.env.MEDIA_STORAGE_DRIVER = 'unknown';
 
     expect(() => getImageStorageDriver()).toThrow(
-      'Unsupported image storage driver "s3"',
+      'Unsupported image storage driver "unknown"',
     );
   });
 });

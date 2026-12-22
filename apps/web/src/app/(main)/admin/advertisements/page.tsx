@@ -70,11 +70,13 @@ function BannerFormFields({
             <input
               name="imageUrl"
               defaultValue={banner?.imageUrl}
-              placeholder="Paste an image URL, or upload a file below"
+              placeholder="Paste an image URL"
               className="surface-input"
             />
           </label>
-          <label className="admin-field md:col-span-2">
+          {process.env.NEXT_PUBLIC_MEDIA_UPLOADS_ENABLED === "false" ? (
+            <p className="text-sm text-[var(--muted)]">New uploads are paused. Use an existing image URL.</p>
+          ) : <label className="admin-field md:col-span-2">
             <span className="admin-field-label">Upload image from computer</span>
             <input
               name="imageFile"
@@ -85,7 +87,7 @@ function BannerFormFields({
             <span className="text-xs font-semibold text-[var(--muted)]">
               JPG, PNG, or WEBP up to 5 MB. A selected file replaces the image URL.
             </span>
-          </label>
+          </label>}
           <label className="admin-field">
             <span className="admin-field-label">Image alt text</span>
             <input
