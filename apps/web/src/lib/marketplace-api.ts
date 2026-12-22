@@ -2478,7 +2478,8 @@ export async function requestPhoneOtp(
 ) {
   return apiRequest<{
     message: string;
-    channel: "sms" | "dev";
+    channel: "sms" | "dev" | "test";
+    previewCode?: string;
     expiresAt: string;
   }>("/auth/request-phone-otp", {
     method: "POST",

@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   HttpException,
   HttpStatus,
   Injectable,
@@ -395,11 +396,46 @@ export class AuthService {
     return !value.includes('xxxxxxxx') && !value.includes('your_');
   }
 
-  private async deliverOtpCode(phone: string, otpCode: string) {
-    const otpDeliveryMode = this.configService.get<string>(
-      'OTP_DELIVERY_MODE',
-      'dev',
-    );
+  private previewChannel(
+    userId: string,
+    phone: string,
+    remoteAddress?: string,
+  ) {
+    if (this.configService.get<string>('OTP_DELIVERY_MODE') !== 'dev') return;
+    const environment = this.configService.get<string>('NODE_ENV');
+    if (
+      environment === 'development' &&
+      ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remoteAddress ?? '')
+    ) {
+      return 'dev' as const;
+    }
+    if (environment !== 'production') return;
+    const ids = this.configService.get<string>('OTP_DEV_USER_IDS', '');
+    if (!userId || !ids.split(',').some((id) => id.trim() === userId)) {
+      throw new ForbiddenException(
+        'Phone verification is limited to test accounts during the pilot.',
+      );
+    }
+    // Restrict hosted previews to reserved fictional numbers.
+    if (!/^\+120255501\d{2}$/.test(phone)) {
+      throw new BadRequestException(
+        'Use a test number from +12025550100 to +12025550199.',
+      );
+    }
+    return 'test' as const;
+  }
+
+  private async deliverOtpCode(
+    userId: string,
+    phone: string,
+    otpCode: string,
+    remoteAddress?: string,
+  ) {
+    const otpDeliveryMode = this.configService.get<string>('OTP_DELIVERY_MODE');
+    const preview = this.previewChannel(userId, phone, remoteAddress);
+    if (preview) {
+      return { channel: preview, previewCode: otpCode };
+    }
     const accountSid = this.configService.get<string>('TWILIO_ACCOUNT_SID');
     const authToken = this.configService.get<string>('TWILIO_AUTH_TOKEN');
     const fromPhone = this.configService.get<string>('TWILIO_FROM_PHONE');
@@ -1283,6 +1319,7 @@ export class AuthService {
   async requestPhoneOtp(
     userId: string,
     requestPhoneOtpDto: RequestPhoneOtpDto,
+    remoteAddress?: string,
   ) {
     this.rateLimit(`request-phone-otp:user:${userId}`, 5, 15 * 60 * 1000);
     this.rateLimit(
@@ -1293,8 +1330,10 @@ export class AuthService {
     const expiresAt = new Date(Date.now() + this.otpExpiryMinutes * 60 * 1000);
     const otpCode = this.generateOtpCode();
     const delivery = await this.deliverOtpCode(
+      userId,
       requestPhoneOtpDto.phone,
       otpCode,
+      remoteAddress,
     );
 
     await this.prisma.phoneOtpChallenge.updateMany({
@@ -1311,7 +1350,10 @@ export class AuthService {
       data: {
         userId,
         phone: requestPhoneOtpDto.phone,
-        codeHash: this.hashOtpCode(requestPhoneOtpDto.phone, otpCode),
+        // Keep previews scoped to the issuing mode, even on a shared database.
+        codeHash:
+          (delivery.channel === 'sms' ? '' : delivery.channel + ':') +
+          this.hashOtpCode(requestPhoneOtpDto.phone, otpCode),
         expiresAt,
       },
     });
@@ -1331,14 +1373,28 @@ export class AuthService {
     );
 
     return {
-      message: 'Verification code sent by SMS.',
+      ...(delivery.channel !== 'sms'
+        ? {
+            message: 'Test code generated. No SMS sent.',
+            previewCode: delivery.previewCode,
+          }
+        : { message: 'Verification code sent by SMS.' }),
       channel: delivery.channel,
       expiresAt,
     };
   }
 
-  async verifyPhone(userId: string, verifyPhoneDto: VerifyPhoneDto) {
+  async verifyPhone(
+    userId: string,
+    verifyPhoneDto: VerifyPhoneDto,
+    remoteAddress?: string,
+  ) {
     this.rateLimit(`verify-phone:user:${userId}`, 10, 15 * 60 * 1000);
+    const preview = this.previewChannel(
+      userId,
+      verifyPhoneDto.phone,
+      remoteAddress,
+    );
     const challenge = await this.prisma.phoneOtpChallenge.findFirst({
       where: {
         userId,
@@ -1366,7 +1422,8 @@ export class AuthService {
 
     const otpMatches =
       challenge.codeHash ===
-      this.hashOtpCode(verifyPhoneDto.phone, verifyPhoneDto.otpCode);
+      (preview ? preview + ':' : '') +
+        this.hashOtpCode(verifyPhoneDto.phone, verifyPhoneDto.otpCode);
 
     if (!otpMatches) {
       await this.prisma.phoneOtpChallenge.update({

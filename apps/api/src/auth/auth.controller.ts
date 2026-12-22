@@ -149,8 +149,13 @@ export class AuthController {
   requestPhoneOtp(
     @CurrentUser() user: { id: string },
     @Body() requestPhoneOtpDto: RequestPhoneOtpDto,
+    @Req() request: Request,
   ) {
-    return this.authService.requestPhoneOtp(user.id, requestPhoneOtpDto);
+    return this.authService.requestPhoneOtp(
+      user.id,
+      requestPhoneOtpDto,
+      request.socket.remoteAddress,
+    );
   }
 
   @UseGuards(JwtAuthGuard)
@@ -158,8 +163,13 @@ export class AuthController {
   verifyPhone(
     @CurrentUser() user: { id: string },
     @Body() verifyPhoneDto: VerifyPhoneDto,
+    @Req() request: Request,
   ) {
-    return this.authService.verifyPhone(user.id, verifyPhoneDto);
+    return this.authService.verifyPhone(
+      user.id,
+      verifyPhoneDto,
+      request.socket.remoteAddress,
+    );
   }
 
   private getTokenContext(request: Request) {

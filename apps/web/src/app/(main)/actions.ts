@@ -3712,7 +3712,7 @@ export async function verifyPhoneAction(
 export async function requestPhoneOtpAction(
   _previousState: FormActionState,
   formData: FormData,
-): Promise<FormActionState> {
+): Promise<FormActionState & { sentTo?: string }> {
   const parsed = requestPhoneOtpSchema.safeParse({
     phone: formData.get("phone"),
   });
@@ -3729,7 +3729,13 @@ export async function requestPhoneOtpAction(
   try {
     const response = await requestPhoneOtp(accessToken, parsed.data);
     return {
-      message: response.message,
+      sentTo: parsed.data.phone,
+      message:
+        (response.channel === "test" ||
+          (process.env.NODE_ENV === "development" && response.channel === "dev")) &&
+        response.previewCode
+          ? `Test OTP: ${response.previewCode} (no SMS sent)`
+          : response.message,
     };
   } catch (error) {
     return {

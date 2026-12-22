@@ -1,3 +1,5 @@
+import { isUUID } from 'class-validator';
+
 const requiredElasticsearchVariables = [
   'ELASTICSEARCH_NODE',
   'ELASTICSEARCH_LISTINGS_INDEX',
@@ -54,8 +56,18 @@ export function validateEnvironment(config: EnvironmentVariables) {
         errors.push(`${key} cannot be enabled in production.`);
       }
     }
-    if (readOptional(config, 'OTP_DELIVERY_MODE') !== 'twilio') {
-      errors.push('OTP_DELIVERY_MODE must be twilio in production.');
+    const otpMode = config.OTP_DELIVERY_MODE;
+    if (otpMode === 'dev') {
+      const ids = config.OTP_DEV_USER_IDS?.split(',');
+      if (!ids?.every((id) => isUUID(id.trim()))) {
+        errors.push(
+          'Production dev OTP requires explicit OTP_DEV_USER_IDS (comma-separated UUIDs).',
+        );
+      }
+    } else if (otpMode !== 'twilio') {
+      errors.push(
+        'OTP_DELIVERY_MODE must be twilio or dev with OTP_DEV_USER_IDS.',
+      );
     }
   }
 

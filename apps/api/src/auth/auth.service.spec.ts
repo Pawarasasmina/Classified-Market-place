@@ -461,6 +461,122 @@ describe('Account lifecycle (A02)', () => {
     expect(db.refreshToken.create).toHaveBeenCalled();
   });
 
+  it('previews a usable local development OTP without sending an SMS', async () => {
+    config.NODE_ENV = 'development';
+    config.OTP_DELIVERY_MODE = 'dev';
+    const sms = jest.spyOn(global, 'fetch');
+    const phone = '+15550003333';
+    const result = await service.requestPhoneOtp(
+      account.id,
+      { phone },
+      '::ffff:127.0.0.1',
+    );
+    expect(result.channel).toBe('dev');
+    if (!('previewCode' in result)) throw new Error('Missing dev OTP');
+    expect(result.previewCode).toMatch(/^\d{6}$/);
+    expect(sms).not.toHaveBeenCalled();
+    const codeHash =
+      'dev:' +
+      createHash('sha256')
+        .update(`${phone}:${result.previewCode}:test-only-otp-secret`)
+        .digest('hex');
+    expect(db.phoneOtpChallenge.create).toHaveBeenCalledWith({
+      data: {
+        userId: account.id,
+        phone,
+        codeHash,
+        expiresAt: result.expiresAt,
+      },
+    });
+    db.phoneOtpChallenge.findFirst.mockResolvedValue({
+      id: 'challenge',
+      codeHash,
+      attempts: 0,
+      expiresAt: result.expiresAt,
+    });
+    await expect(
+      service.verifyPhone(
+        account.id,
+        { phone, otpCode: result.previewCode },
+        '::1',
+      ),
+    ).resolves.toMatchObject({ user: { phoneVerified: true } });
+  });
+
+  it.each([
+    ['development', '192.0.2.1'],
+    ['', '::1'],
+  ])('blocks dev previews for NODE_ENV=%s from %s', async (env, address) => {
+    config.NODE_ENV = env;
+    config.OTP_DELIVERY_MODE = 'dev';
+    await expect(
+      service.requestPhoneOtp(account.id, { phone: '+15550004444' }, address),
+    ).rejects.toThrow('SMS delivery is not configured');
+    expect(db.phoneOtpChallenge.create).not.toHaveBeenCalled();
+    expect(db.user.update).not.toHaveBeenCalled();
+  });
+
+  it('restricts hosted previews to selected test users and fictional numbers', async () => {
+    const phone = '+12025550123';
+    const sms = jest.spyOn(global, 'fetch');
+    config.NODE_ENV = 'production';
+    config.OTP_DELIVERY_MODE = 'dev';
+    await expect(
+      service.requestPhoneOtp(account.id, { phone }),
+    ).rejects.toThrow('test accounts');
+    config.OTP_DEV_USER_IDS = 'other, ' + account.id;
+    await expect(
+      service.requestPhoneOtp('unlisted', { phone }),
+    ).rejects.toThrow('test accounts');
+    await expect(
+      service.requestPhoneOtp(account.id, { phone: '+12025550200' }),
+    ).rejects.toThrow('test number');
+    expect(db.user.update).not.toHaveBeenCalled();
+    expect(db.phoneOtpChallenge.create).not.toHaveBeenCalled();
+    const result = await service.requestPhoneOtp(
+      account.id,
+      { phone },
+      '192.0.2.1',
+    );
+    expect(result.channel).toBe('test');
+    if (!('previewCode' in result)) throw new Error('Missing test OTP');
+    expect(result.previewCode).toMatch(/^\d{6}$/);
+    expect(sms).not.toHaveBeenCalled();
+    const otpCode = result.previewCode;
+    const codeHash =
+      'test:' +
+      createHash('sha256')
+        .update(`${phone}:${otpCode}:test-only-otp-secret`)
+        .digest('hex');
+    expect(db.phoneOtpChallenge.create).toHaveBeenCalledWith({
+      data: {
+        userId: account.id,
+        phone,
+        codeHash,
+        expiresAt: result.expiresAt,
+      },
+    });
+    db.phoneOtpChallenge.findFirst.mockResolvedValue({
+      id: 'challenge',
+      codeHash,
+      attempts: 0,
+      expiresAt: result.expiresAt,
+    });
+    config.OTP_DEV_USER_IDS = 'other';
+    await expect(
+      service.verifyPhone(account.id, { phone, otpCode }),
+    ).rejects.toThrow('test accounts');
+    config.OTP_DEV_USER_IDS = account.id;
+    config.OTP_DELIVERY_MODE = 'twilio';
+    await expect(
+      service.verifyPhone(account.id, { phone, otpCode }),
+    ).rejects.toThrow('Invalid OTP');
+    config.OTP_DELIVERY_MODE = 'dev';
+    await expect(
+      service.verifyPhone(account.id, { phone, otpCode }),
+    ).resolves.toMatchObject({ user: { phoneVerified: true } });
+  });
+
   it('does not leak SMS credentials or mutate phone verification when delivery is unconfigured', async () => {
     config.TWILIO_ACCOUNT_SID = '';
     const info = jest
