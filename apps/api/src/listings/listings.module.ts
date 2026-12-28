@@ -1,3 +1,5 @@
+import { ListingReviewService } from './listing-review.service';
+import { ListingReviewController } from './listing-review.controller';
 import { SavedSearchesController } from './saved-searches.controller';
 import { SavedSearchesService } from './saved-searches.service';
 import { MailModule } from '../mail/mail.module';
@@ -19,8 +21,12 @@ import { ListingsService } from './listings.service';
     SearchModule,
     SellerProfilesModule,
   ],
-  controllers: [ListingsController, SavedSearchesController],
-  providers: [ListingsService, SavedSearchesService],
+  controllers: [
+    ListingsController,
+    SavedSearchesController,
+    ListingReviewController,
+  ],
+  providers: [ListingsService, SavedSearchesService, ListingReviewService],
   exports: [ListingsService],
 })
 export class ListingsModule {}

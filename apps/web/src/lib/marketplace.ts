@@ -1258,6 +1258,7 @@ export type ApiListingAnalytics = {
 };
 
 export type ApiListing = {
+  appealed?: boolean;
   feeDecision?: ApiListingFeeDecision;
   id: string;
   title: string;
@@ -1398,6 +1399,7 @@ export type MarketplaceAdvertisementBanner = {
 };
 
 export type MarketplaceListing = {
+  appealed?: boolean;
   feeDecision?: ApiListingFeeDecision;
   id: string;
   categoryId: string;
@@ -2295,6 +2297,7 @@ export function mapListing(listing: ApiListing): MarketplaceListing {
     approvedAt: listing.approvedAt ?? null,
     rejectedAt: listing.rejectedAt ?? null,
     reviewedAt: listing.reviewedAt ?? null,
+    appealed: listing.appealed,
     reviewedById: listing.reviewedById ?? null,
     publishedAt: listing.publishedAt ?? null,
     expiresAt: listing.expiresAt ?? null,

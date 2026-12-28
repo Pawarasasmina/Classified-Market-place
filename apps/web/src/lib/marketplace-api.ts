@@ -580,7 +580,7 @@ async function waitForMarketplaceRetry(attempt: number) {
   await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
 }
 
-async function apiRequest<T>(
+export async function apiRequest<T>(
   path: string,
   {
     accessToken,
@@ -1331,8 +1331,27 @@ export async function fetchListing(listingId: string) {
   }
 }
 
-export async function recordListingView(listingId: string, source = "detail") {
-  return apiRequest<{ recorded: boolean }>(`/listings/${listingId}/views`, {
+export async function discoverListings(accessToken?: string, listing?: string) {
+  type Group = "trending" | "personal" | "related" | "recent" | "lower" | "together" | "seller" | "nearby";
+  const result = await apiRequest<Record<Group, ApiListing[]>>(
+    accessToken ? "/listing-insights/mine" : "/listing-insights/discover",
+    { accessToken, searchParams: { listing } },
+  );
+  return {
+    personal: result.personal.map(mapListing),
+    trending: result.trending.map(mapListing),
+    related: result.related.map(mapListing),
+    recent: result.recent.map(mapListing),
+    lower: result.lower.map(mapListing),
+    together: result.together.slice(0, 3).map(mapListing),
+    seller: result.seller.map(mapListing),
+    nearby: result.nearby.map(mapListing),
+  };
+}
+
+export async function recordListingView(listingId: string, source = "detail",accessToken?:string) {
+  return apiRequest<{ recorded: boolean }>(accessToken?`/listing-insights/${listingId}/view`:`/listings/${listingId}/views`, {
+    accessToken,
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ source }),

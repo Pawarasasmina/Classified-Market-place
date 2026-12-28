@@ -1,3 +1,4 @@
+import { Appeal } from "@/components/marketplace/insight-forms";
 import { BoostPicker } from "@/components/marketplace/boost-picker";
 import Link from "next/link";
 import { ListingImage } from "@/components/marketplace/listing-image";
@@ -1882,10 +1883,12 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
                       Approved. Your listing stays private until payment is confirmed.
                     </p>
                   ) : null}
+                  {listing.appealed && listing.status === "Pending" && <p className="mt-2 text-sm font-semibold">Appeal under review</p>}
                   {listing.status === "Rejected" ? (
                     <div className="mt-2 rounded-md border border-[rgba(217,93,57,0.24)] bg-[var(--brand-soft)] px-3 py-2 text-sm text-[var(--brand-strong)]">
                       <p className="font-semibold">Rejected by moderation</p>
-                      <p className="mt-1">Next action: edit your ad to address the reason below and resubmit for review.</p>
+                      <p className="mt-1">{listing.appealed?"Appeal reviewed. ":""}Edit your ad to address the feedback and resubmit for review.</p>
+                      {!listing.appealed && listing.reviewedAt && <Appeal id={listing.id} version={listing.reviewedAt}/>}
                       <p className="mt-1">
                         {listing.rejectionReason ??
                           "This listing needs updates before it can be approved."}

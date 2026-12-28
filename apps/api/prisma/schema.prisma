@@ -410,6 +410,7 @@ model SellerBadgeAssignment {
 }
 
 model Listing {
+  reviewEvents ListingReviewEvent[]
   searchMatches SavedSearchMatch[]
   alertPrice             ListingAlertPrice?
   id                     String             @id @default(uuid())
@@ -474,6 +475,21 @@ model Listing {
   @@index([status, adminPriorityPromoted, adminPriorityStartsAt, adminPriorityExpiresAt])
   @@index([status, adminPriorityPinned, adminPriorityStartsAt, adminPriorityExpiresAt])
   @@index([status, adminPriorityScore, adminPriorityStartsAt, adminPriorityExpiresAt])
+}
+
+model ListingReviewEvent {
+  id String @id @default(uuid())
+  listingId String?
+  listing Listing? @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  actorId String
+  action String
+  note String
+  evidence Json
+  appealKey String? @unique
+  createdAt DateTime @default(now())
+
+  @@index([listingId, createdAt])
+  @@index([action, createdAt])
 }
 
 model MarketplaceSetting {

@@ -1,3 +1,4 @@
+import { ListingReviewService, appealKey } from './listing-review.service';
 import { hasAdminPermission } from '../common/admin-permissions';
 import {
   cancelListingPaymentRequests,
@@ -943,6 +944,7 @@ export class ListingsService implements OnModuleInit, OnModuleDestroy {
     private readonly sellerProfilesService?: SellerProfilesService,
     private readonly listingsIndexer?: ListingsIndexer,
     @Optional() private readonly marketplaceSearch?: MarketplaceSearch,
+    @Optional() private readonly reviews?: ListingReviewService,
   ) {}
 
   private async synchronizeListingSearchProjection(
@@ -2854,7 +2856,85 @@ export class ListingsService implements OnModuleInit, OnModuleDestroy {
     return this.attachSellerRatingSummary(listing);
   }
 
-  async recordView(id: string, dto: RecordListingViewDto = {}) {
+  async appeal(sellerId: string, id: string, note: string, version: string) {
+    await this.requireSellerProfilesService().assertApprovedSeller(sellerId);
+    const ad = await this.prisma.listing.findFirst({
+      where: { id, sellerId, status: 'REJECTED' },
+    });
+    if (!ad) throw new NotFoundException('Rejected listing not found');
+    const policy = await this.getListingQuotaPolicy(sellerId, ad.categoryId);
+    return withSellerQuotaLock(this.prisma, sellerId, async (tx) => {
+      await this.assertSellerListingCapacity(sellerId, policy, id, tx);
+      const mode = await this.resolveListingPaymentMode(
+        sellerId,
+        ad.listingPaymentMode,
+        policy,
+        tx,
+        id,
+      );
+      return this.reviews!.appeal(sellerId, id, note, version, tx, mode);
+    });
+  }
+
+  async recommendations(userId?: string, id?: string) {
+    const groups = await this.reviews!.picks(userId, id);
+    const items = await this.prisma.listing.findMany({
+      where: {
+        ...publicListingWhere(),
+        category: { isActive: true },
+        seller: { deactivatedAt: null },
+        id: { in: Object.values(groups).flat() },
+      },
+      select: {
+        id: true,
+        title: true,
+        price: true,
+        currency: true,
+        location: true,
+        latitude: true,
+        longitude: true,
+        createdAt: true,
+        description: true,
+        status: true,
+        attributes: true,
+        categoryId: true,
+        sellerId: true,
+        category: { select: { slug: true, name: true, parentId: true } },
+        images: {
+          orderBy: listingInclude.images.orderBy,
+          select: { url: true },
+        },
+        seller: {
+          select: {
+            id: true,
+            displayName: true,
+            createdAt: true,
+            avatarUrl: true,
+            sellerProfile: {
+              select: { status: true, verifiedSellerStatus: true },
+            },
+          },
+        },
+        publishedAt: true,
+        expiresAt: true,
+      },
+    });
+    const byId = new Map(
+      items.map((row) => [row.id, withoutListHeavyAttributes(row)]),
+    );
+    return Object.fromEntries(
+      Object.entries(groups).map(([name, ids]) => [
+        name,
+        ids.map((key) => byId.get(key)).filter(Boolean),
+      ]),
+    );
+  }
+
+  async recordView(
+    id: string,
+    dto: RecordListingViewDto = {},
+    viewerId?: string,
+  ) {
     const now = new Date();
     const listing = await this.prisma.listing.findUnique({
       where: { id, ...publicListingWhere(now) },
@@ -2896,6 +2976,7 @@ export class ListingsService implements OnModuleInit, OnModuleDestroy {
       await listingViewClient.create({
         data: {
           listingId: listing.id,
+          ...(viewerId ? { viewerId } : {}),
           boostId: listing.boosts[0]?.id,
           source: dto.source?.trim() || undefined,
         },
@@ -3241,8 +3322,22 @@ export class ListingsService implements OnModuleInit, OnModuleDestroy {
         !publishedFingerprints.has(getListingFingerprint(listing)),
     );
 
+    const appeals = this.reviews
+      ? await this.prisma.listingReviewEvent.findMany({
+          where: {
+            actorId: userId,
+            action: 'APPEAL',
+            listingId: { in: visibleListings.map((l) => l.id) },
+          },
+          select: { appealKey: true },
+        })
+      : [];
+    const appealed = new Set(appeals.map((row) => row.appealKey));
     return this.attachSellerRatingSummaries(
-      visibleListings.map((listing) => withoutListHeavyAttributes(listing)),
+      visibleListings.map((listing) => ({
+        ...withoutListHeavyAttributes(listing),
+        appealed: appealed.has(appealKey(listing)),
+      })),
     );
   }
 
@@ -3486,6 +3581,33 @@ export class ListingsService implements OnModuleInit, OnModuleDestroy {
         listing.sellerId,
       );
     }
+    const review =
+      pending &&
+      this.reviews &&
+      (approve || dto.status === ListingStatus.REJECTED)
+        ? await this.reviews.inspect(id)
+        : null;
+    if (review) {
+      if (
+        review.version !== listing.updatedAt.toISOString() ||
+        (dto.version && dto.version !== review.version)
+      )
+        throw new BadRequestException(
+          'Listing changed. Refresh the review queue.',
+        );
+      if (
+        (review.level !== 'Standard' || review.appeal) &&
+        (!dto.version || !dto.reason?.trim())
+      )
+        throw new BadRequestException(
+          'Open the risk review queue and record a reason for this decision.',
+        );
+      if (
+        dto.label &&
+        (!review.flags.length || (dto.label === 'FALSE_ALERT') !== approve)
+      )
+        throw new BadRequestException('Check the decision label.');
+    }
     const paid =
       approve && listing.listingPaymentMode === ListingPaymentMode.PAID;
     const policy = approve
@@ -3555,6 +3677,21 @@ export class ListingsService implements OnModuleInit, OnModuleDestroy {
           },
         });
         if (!claim.count) return null;
+        if (review)
+          await tx.listingReviewEvent.create({
+            data: {
+              listingId: id,
+              actorId: user.id,
+              action: dto.label || (approve ? 'APPROVED' : 'REJECTED'),
+              note: dto.reason?.trim() || '',
+              evidence: {
+                score: review.score,
+                level: review.level,
+                flags: review.flags,
+                version: review.version,
+              },
+            },
+          });
         let request = null as {
           id: string;
           amount: Prisma.Decimal;

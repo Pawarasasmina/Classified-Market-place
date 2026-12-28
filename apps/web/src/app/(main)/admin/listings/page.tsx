@@ -127,12 +127,15 @@ export default async function AdminListingsPage(props: AdminListingsPageProps) {
         description="Moderate listing lifecycle changes, review paid submissions, and open seller records without leaving the listing queue."
         badge={`${filteredListings.length} shown`}
         actions={
+          <>
+          {canModerate && <Link href="/admin/listings/review" className="action-primary px-4 py-2 text-sm font-semibold">Risk review &amp; appeals</Link>}
           <Link
             href="/admin/reports/active-listings"
             className="action-secondary px-4 py-2 text-sm font-semibold"
           >
             Active listings report
           </Link>
+          </>
         }
       />
 

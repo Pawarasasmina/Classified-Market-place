@@ -19,6 +19,7 @@ import {
   fetchMySellerRating,
   fetchSellerRatingEligibility,
   recordListingView,
+  discoverListings,
   fetchSellerProfile,
   fetchSellerReviews,
 } from "@/lib/marketplace-api";
@@ -154,18 +155,21 @@ export default async function ListingDetailPage(props: ListingDetailPageProps) {
     notFound();
   }
 
-  const [seller, sellerReviews, relatedListings] = await Promise.all([
+  const [seller, sellerReviews, suggestions] = await Promise.all([
     fetchSellerProfile(listing.sellerId),
     fetchSellerReviews(listing.sellerId),
-    fetchListings({
-      categorySlug: listing.categorySlug || undefined,
-      includeAnalytics: false,
-      includeSellerRatings: false,
-      take: 4,
-    }),
+    discoverListings(undefined, listing.id).catch(async () => ({
+      lower: [], together: [], seller: [],
+      related: await fetchListings({
+        categorySlug: listing.categorySlug || undefined,
+        includeAnalytics: false,
+        includeSellerRatings: false,
+        take: 4,
+      }),
+    })),
   ]);
   const media = getListingMedia(listing);
-  const related = relatedListings
+  const related = suggestions.related
     .filter((item) => item.id !== listing.id)
     .slice(0, 3);
   const gallery = listing.imageUrls.length ? listing.imageUrls : [media.src];
@@ -185,7 +189,7 @@ export default async function ListingDetailPage(props: ListingDetailPageProps) {
   const isSaved = savedListings.some((item) => item.id === listing.id);
 
   if (!customerPreview && !isOwner && !isAdmin) {
-    await recordListingView(listing.id).catch(() => null);
+    await recordListingView(listing.id,"detail",session?.accessToken).catch(() => null);
   }
 
   const canConsiderRating =
@@ -682,6 +686,18 @@ export default async function ListingDetailPage(props: ListingDetailPageProps) {
           </div>
         </section>
       ) : null}
+      {([
+        ["Lower asking prices", suggestions.lower],
+        ["Often viewed together", suggestions.together],
+        ["More from this seller", suggestions.seller],
+      ] as const).map(([heading, items]) => items.length ? (
+        <details key={heading} className="listing-detail-related">
+          <summary className="cursor-pointer py-3 text-lg font-bold">{heading} · {items.length}</summary>
+          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {items.map(item => <ListingCard key={item.id} listing={item} compact customerView={customerPreview}/>)}
+          </div>
+        </details>
+      ) : null)}
     </div>
   );
 }

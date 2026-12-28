@@ -1,4 +1,5 @@
 "use client";
+import { PriceGuide } from "./insight-forms";
 
 import { attributeError } from "@/lib/listing-attributes";
 
@@ -971,6 +972,9 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
                   ) : null}
                 </label>
 
+                <div className="md:col-span-2 md:row-start-2">
+                  <PriceGuide price={draft.price} quote={{slug:draft.categorySlug,title:draft.title,location:draft.location,attributes:draft.attributes}}/>
+                </div>
                 <label className="grid gap-2">
                   <span className="text-sm font-bold">Location</span>
                   <LocationPicker

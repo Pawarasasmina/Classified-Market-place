@@ -16,6 +16,7 @@ import type { MarketplaceListing } from "@/lib/marketplace";
 import {
   fetchCategories,
   fetchHomeAdvertisementBanners,
+  discoverListings,
   fetchMySavedListings,
   fetchListings,
 } from "@/lib/marketplace-api";
@@ -187,7 +188,7 @@ function ListingRailSection({
     <section className="home-popular-section">
       <div className="home-popular-head">
         <h2>{rail.title}</h2>
-        <Link href={browseHref}>View all</Link>
+        {rail.categorySlug && <Link href={browseHref}>View all</Link>}
       </div>
       <div className="home-listing-rail">
         {rail.items.map((listing) => (
@@ -213,7 +214,8 @@ export default async function HomePage(props: HomePageProps) {
     redirect("/admin");
   }
 
-  const [categories, listings, advertisementBanners, favoriteListings] = await Promise.all([
+  const [picks, categories, listings, advertisementBanners, favoriteListings] = await Promise.all([
+    discoverListings(session?.accessToken).catch(()=>null),
     fetchCategories(),
     fetchListings({
       sort: "recommended",
@@ -373,6 +375,13 @@ export default async function HomePage(props: HomePageProps) {
 
       <div className="home-popular-stack">
         <span id="home-listings" className="home-anchor-offset" />
+        {picks?.personal.length ? <ListingRailSection rail={{title:"Recommended for you",items:picks.personal,categorySlug:""}} customerPreview={customerPreview}/> : null}
+        {picks?.nearby.length && picks.nearby.length >= 3 ? (
+          <ListingRailSection rail={{title:"Popular in your recent area",items:picks.nearby,categorySlug:""}} customerPreview={customerPreview}/>
+        ) : picks?.trending.length ? (
+          <ListingRailSection rail={{title:"Trending this week",items:picks.trending,categorySlug:""}} customerPreview={customerPreview}/>
+        ) : null}
+        {picks?.recent.length ? <ListingRailSection rail={{title:"Recently viewed",items:picks.recent,categorySlug:""}} customerPreview={customerPreview}/> : null}
         {rails.length ? (
           rails.map((rail) => (
             <ListingRailSection

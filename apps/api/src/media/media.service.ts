@@ -1,3 +1,4 @@
+import { photoSignal } from '../listings/listing-signals';
 import { rejectUpload } from './image-storage.provider';
 import { preparePhoto } from './file-safety';
 import { hasAdminPermission } from '../common/admin-permissions';
@@ -289,6 +290,9 @@ export class MediaService {
       storageProvider: stored.provider,
       thumbnailUrl: stored.thumbnailUrl,
       storedByteSize: photo.buffer.byteLength,
+      ...(purpose === 'listing-image'
+        ? { signal: await photoSignal(photo.buffer) }
+        : {}),
       purpose,
       ...(input.originalName ? { originalName: input.originalName } : {}),
     };
@@ -317,7 +321,7 @@ export class MediaService {
       return this.prisma.mediaAsset.upsert({
         where: { id: input.assetId },
         create: data,
-        update: { url: stored.url },
+        update: { url: stored.url, metadata },
         select,
       });
     }
