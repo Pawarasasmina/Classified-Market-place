@@ -47,13 +47,19 @@ export async function appealAction(_: unknown, form: FormData) {
 }
 export async function decisionAction(_: unknown, form: FormData) {
   const status = field(form, "status");
-  if (!["ACTIVE", "REJECTED"].includes(status))
+  if (status === "DISMISS")
+    return submit(
+      `/listing-insights/${listing(form)}/dismiss`,
+      { note: field(form, "reason"), evidenceId: field(form, "evidenceId") },
+      reviewPage,
+    );
+  if (!["ACTIVE", "REJECTED", "PAUSED"].includes(status))
     return { error: "Choose a decision." };
   return submit(
     `/listings/admin/${listing(form)}/moderate`,
     {
       status,
-      expectedStatus: "PENDING",
+      expectedStatus: status === "PAUSED" ? "ACTIVE" : "PENDING",
       version: field(form, "version"),
       reason: field(form, "reason"),
       label: field(form, "label")

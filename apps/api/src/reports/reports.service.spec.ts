@@ -626,6 +626,43 @@ describe('ReportsService', () => {
     jest.restoreAllMocks();
   });
 
+  it('checks that the reported photo belongs to this listing', async () => {
+    const findMany = jest
+      .fn()
+      .mockResolvedValue([{ id: 'photo-a', url: 'a.jpg' }]);
+    Object.assign(prisma, { listingImage: { findMany } });
+    await expect(
+      service.createListingReport('user-1', 'listing-1', {
+        reason: 'Copied photo',
+        photoUrl: 'unknown.jpg',
+      }),
+    ).rejects.toThrow('selected photo changed');
+    await service.createListingReport('user-1', 'listing-1', {
+      reason: 'Copied photo',
+      photoUrl: 'a.jpg',
+    });
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { listingId: 'listing-1' } }),
+    );
+    expect(prisma.listingReport.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          listingId: 'listing-1',
+          reporterId: 'user-1',
+          reason: 'Copied photo · Photo 1 · photo-a',
+          details: null,
+        },
+      }),
+    );
+  });
+  it('does not allow activation through a report', async () => {
+    await expect(
+      service.updateListingReport('report-1', {
+        listingStatus: ListingStatus.ACTIVE,
+      }),
+    ).rejects.toThrow('listing moderation');
+    expect(prisma.listing.update).not.toHaveBeenCalled();
+  });
   it('allows a user to report an active listing', async () => {
     await expect(
       service.createListingReport('user-1', 'listing-1', {

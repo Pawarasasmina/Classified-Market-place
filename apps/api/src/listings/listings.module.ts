@@ -1,3 +1,4 @@
+import { MarketMetricsService } from './market-metrics.service';
 import { ListingReviewService } from './listing-review.service';
 import { ListingReviewController } from './listing-review.controller';
 import { SavedSearchesController } from './saved-searches.controller';
@@ -26,7 +27,12 @@ import { ListingsService } from './listings.service';
     SavedSearchesController,
     ListingReviewController,
   ],
-  providers: [ListingsService, SavedSearchesService, ListingReviewService],
+  providers: [
+    ListingsService,
+    SavedSearchesService,
+    ListingReviewService,
+    MarketMetricsService,
+  ],
   exports: [ListingsService],
 })
 export class ListingsModule {}

@@ -1,4 +1,5 @@
 "use client";
+import {useTranslate} from "./language";
 
 import { useEffect, useId, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -27,6 +28,7 @@ export function SearchKeyword({
   className?: string;
 }) {
   const router = useRouter();
+  const t=useTranslate();
   const id = useId();
   const [local, setLocal] = useState("");
   const [focused, setFocused] = useState(false);
@@ -89,13 +91,13 @@ export function SearchKeyword({
         name="q"
         type="search"
         role="combobox"
-        aria-label="Search listings"
+        aria-label={t("Search listings")}
         aria-controls={id}
         aria-expanded={options.length > 0}
         aria-autocomplete="list"
         aria-activedescendant={options[active] ? id + "-" + active : undefined}
         autoComplete="off"
-        placeholder={placeholder}
+        placeholder={t(placeholder)}
         className={"w-full " + (className ?? "")}
         value={value ?? local}
         onChange={(event) => {

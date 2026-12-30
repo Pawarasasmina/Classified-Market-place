@@ -270,7 +270,7 @@ describe('ReportsController', () => {
     expect(service.getFinanceReconciliation).toHaveBeenCalledWith({ days: 7 });
   });
 
-  it('passes admin listing report updates to the service', () => {
+  it('passes admin listing report updates to the service', async () => {
     const dto = {
       status: ReportStatus.ACTIONED,
       details: 'Resolved.',
@@ -278,8 +278,18 @@ describe('ReportsController', () => {
       listingStatus: ListingStatus.REMOVED,
     };
 
-    controller.updateListingReport('report-1', dto);
+    await controller.updateListingReport('report-1', dto, { role: 'ADMIN' });
 
     expect(service.updateListingReport).toHaveBeenCalledWith('report-1', dto);
+  });
+
+  it('keeps report-only staff from changing a listing', () => {
+    expect(() =>
+      controller.updateListingReport(
+        'report-1',
+        { listingStatus: ListingStatus.REMOVED },
+        { role: 'SUPPORT' },
+      ),
+    ).toThrow('Listing moderation permission required');
   });
 });

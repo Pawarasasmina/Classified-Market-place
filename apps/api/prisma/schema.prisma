@@ -410,6 +410,7 @@ model SellerBadgeAssignment {
 }
 
 model Listing {
+  priceHistory ListingPricePoint[]
   reviewEvents ListingReviewEvent[]
   searchMatches SavedSearchMatch[]
   alertPrice             ListingAlertPrice?
@@ -475,6 +476,17 @@ model Listing {
   @@index([status, adminPriorityPromoted, adminPriorityStartsAt, adminPriorityExpiresAt])
   @@index([status, adminPriorityPinned, adminPriorityStartsAt, adminPriorityExpiresAt])
   @@index([status, adminPriorityScore, adminPriorityStartsAt, adminPriorityExpiresAt])
+}
+
+model ListingPricePoint {
+  id Int @id @default(autoincrement())
+  listingId String
+  listing Listing @relation(fields:[listingId],references:[id],onDelete:Cascade)
+  price Decimal @db.Decimal(12,2)
+  currency String
+  recordedAt DateTime @default(now())
+
+  @@index([listingId, id])
 }
 
 model ListingReviewEvent {

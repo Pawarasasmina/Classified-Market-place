@@ -1,4 +1,6 @@
+import {T} from "@/components/marketplace/language";
 import Link from "next/link";
+import {CompareButton} from "./comparison";
 import { ListingImage } from "@/components/marketplace/listing-image";
 import { getListingMedia } from "@/lib/listing-media";
 import { type MarketplaceListing } from "@/lib/marketplace";
@@ -38,6 +40,7 @@ export function ListingCard({
           style={{ background: media.overlay }}
         />
         <div className="absolute left-3 top-3 flex flex-wrap gap-2">
+          {listing.spin && <span className="listing-status-pill">360°</span>}
           {listing.isBoosted ? (
             <span className="listing-featured-badge">
               {listing.boostLabel ?? "Boosted"}
@@ -90,6 +93,7 @@ export function ListingCard({
           <span>{listing.saveCount.toLocaleString()} saves</span>
         </div>
 
+        <CompareButton id={listing.id}/>
         <div className="listing-card-footer border-t border-[var(--line)] pt-3">
           <div className="min-w-0 text-sm">
             <span className="block truncate text-[var(--muted)]">
@@ -113,7 +117,7 @@ export function ListingCard({
             href={listingHref}
             className="listing-details-button listing-details-button-compact"
           >
-            View details
+            <T>View details</T>
           </Link>
         </div>
       </div>

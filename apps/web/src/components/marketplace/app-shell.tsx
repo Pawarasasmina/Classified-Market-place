@@ -1,4 +1,6 @@
 "use client";
+import {LanguagePicker,LanguageName,T} from "./language";
+import {CompareLink} from "./comparison";
 
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -211,7 +213,7 @@ function CustomerCategoryMenu({
         href={withCustomerPreview("/categories", customerPreview)}
         className={`px-3 py-2 font-semibold ${active ? "nav-link-active" : "nav-link"}`}
       >
-        Categories
+        <T>Categories</T>
       </Link>
     );
   }
@@ -228,7 +230,7 @@ function CustomerCategoryMenu({
         onFocus={() => setOpen(true)}
         className={`px-3 py-2 font-semibold ${active ? "nav-link-active" : "nav-link"}`}
       >
-        Categories
+        <T>Categories</T>
       </button>
       {open ? (
         <div className="category-menu-shell">
@@ -239,7 +241,7 @@ function CustomerCategoryMenu({
                   href={withCustomerPreview("/categories", customerPreview)}
                   className="category-menu-all-link"
                 >
-                  All categories
+                  <T>All categories</T>
                 </Link>
                 <div className="category-menu-sidebar-list">
                   {tree.map((category) => (
@@ -275,7 +277,7 @@ function CustomerCategoryMenu({
                     <div className="category-menu-content-head">
                       <div>
                         <p className="section-eyebrow">
-                          Browse {activeNode.name}
+                          <T>Browse</T> {activeNode.name}
                         </p>
                         <h3 className="mt-1.5 text-[1.35rem] font-black">
                           {activeNode.name}
@@ -295,7 +297,7 @@ function CustomerCategoryMenu({
                           )}
                           className="action-primary shrink-0 px-3 py-2 text-sm font-black"
                         >
-                          View all
+                          <T>View all</T>
                         </Link>
                       </div>
                     </div>
@@ -520,7 +522,7 @@ function AdminSidebar({
                   className="admin-sidebar-drawer-close"
                   onClick={() => setMobileOpen(false)}
                 >
-                  Close
+                  <T>Close</T>
                 </button>
               </div>
               <AdminSidebarMobileSections
@@ -993,7 +995,7 @@ export function MarketplaceShell({
                   ? "Management sign in"
                   : adminShell
                     ? "Operations workspace"
-                    : "Buy, sell, and chat locally"}
+                    : <T>Buy, sell, and chat locally</T>}
               </span>
             </span>
           </Link>
@@ -1022,13 +1024,13 @@ export function MarketplaceShell({
                         : "nav-link"
                     }`}
                   >
-                    {link.label}
+                    <T>{link.label}</T>
                   </Link>
                 ),
               )}
               {desktopSecondaryNavLinks.length ? (
                 <HeaderMenu
-                  label="More"
+                  label={<T>More</T>}
                   active={hasDesktopSecondaryActive}
                 >
                   <div className="grid gap-1 p-2">
@@ -1042,7 +1044,7 @@ export function MarketplaceShell({
                             : ""
                         }`}
                       >
-                        <span>{link.label}</span>
+                        <span><T>{link.label}</T></span>
                       </Link>
                     ))}
                   </div>
@@ -1051,6 +1053,7 @@ export function MarketplaceShell({
             </nav>
           ) : null}
           <div className="marketplace-header-actions flex flex-wrap items-center gap-2 text-sm">
+            {!adminExperience&&<><LanguagePicker/><CompareLink/></>}
             {adminExperience ? (
               <ColorProfileToggle
                 storageKey={customerColorProfileStorageKey}
@@ -1125,7 +1128,7 @@ export function MarketplaceShell({
                             : ""
                         }`}
                       >
-                        <span>{link.label}</span>
+                        <span><T>{link.label}</T></span>
                       </Link>
                     ))}
                     <Link
@@ -1136,11 +1139,11 @@ export function MarketplaceShell({
                           : ""
                       }`}
                     >
-                      <span>Notifications</span>
+                      <span><T>Notifications</T></span>
                     </Link>
                     <form action={logoutAction} className="pt-1">
                       <button className="header-menu-link w-full text-left text-[var(--foreground)]">
-                        Sign out
+                        <T>Sign out</T>
                       </button>
                     </form>
                   </div>
@@ -1152,13 +1155,13 @@ export function MarketplaceShell({
                   href={withCustomerPreview("/login", customerPreview)}
                   className="marketplace-header-button px-3 py-2 font-semibold"
                 >
-                  Sign in
+                  <T>Sign in</T>
                 </Link>
                 <Link
                   href={withCustomerPreview("/register", customerPreview)}
                   className="action-primary px-3 py-2 font-semibold"
                 >
-                  Create account
+                  <T>Create account</T>
                 </Link>
               </div>
             )}
@@ -1181,7 +1184,7 @@ export function MarketplaceShell({
                       : "marketplace-mobile-link"
                   }`}
                 >
-                  {link.label}
+                  <T>{link.label}</T>
                 </Link>
               ))}
             </nav>
@@ -1209,8 +1212,8 @@ export function MarketplaceShell({
           <div className="marketplace-footer-shell">
             <div className="marketplace-footer-feature">
               <div>
-                <p className="marketplace-footer-kicker">Local marketplace</p>
-                <h2>Buy, sell, rent, and message with confidence.</h2>
+                <p className="marketplace-footer-kicker"><T>Local marketplace</T></p>
+                <h2><T>Buy, sell, rent, and message with confidence.</T></h2>
                 <p>
                   A trust-first classified marketplace for property, motors,
                   jobs, electronics, services, and everyday local discovery.
@@ -1218,7 +1221,7 @@ export function MarketplaceShell({
               </div>
               <div className="marketplace-footer-actions">
                 <Link href={withCustomerPreview("/sell", customerPreview)}>
-                  Post a listing
+                  <T>Post a listing</T>
                 </Link>
                 <Link href={withCustomerPreview("/search", customerPreview)}>
                   Browse deals
@@ -1237,7 +1240,7 @@ export function MarketplaceShell({
                   </span>
                   <span>
                     <span>Classified Marketplace</span>
-                    <small>Buy, sell, and chat locally</small>
+                    <small><T>Buy, sell, and chat locally</T></small>
                   </span>
                 </Link>
                 <p>
@@ -1246,66 +1249,66 @@ export function MarketplaceShell({
                   one clean workspace.
                 </p>
                 <div className="marketplace-footer-badges">
-                  <span>Verified profiles</span>
-                  <span>Secure payments</span>
-                  <span>Fast posting</span>
+                  <span><T>Verified profiles</T></span>
+                  <span><T>Secure payments</T></span>
+                  <span><T>Fast posting</T></span>
                 </div>
               </div>
 
               <nav className="marketplace-footer-column" aria-label="Browse">
-                <h3>Browse</h3>
+                <h3><T>Browse</T></h3>
                 <Link href={withCustomerPreview("/search", customerPreview)}>
-                  All listings
+                  <T>All listings</T>
                 </Link>
                 <Link href={withCustomerPreview("/categories", customerPreview)}>
-                  Categories
+                  <T>Categories</T>
                 </Link>
                 <Link href={withCustomerPreview("/saved", customerPreview)}>
                   Saved listings
                 </Link>
                 <Link href={withCustomerPreview("/reports", customerPreview)}>
-                  Reports
+                  <T>Reports</T>
                 </Link>
               </nav>
 
               <nav className="marketplace-footer-column" aria-label="Sell">
-                <h3>Sell</h3>
+                <h3><T>Sell</T></h3>
                 <Link href={withCustomerPreview("/sell", customerPreview)}>
-                  Post an item
+                  <T>Post an item</T>
                 </Link>
                 <Link href={withCustomerPreview("/my-listings", customerPreview)}>
-                  My listings
+                  <T>My listings</T>
                 </Link>
                 <Link href={withCustomerPreview("/wallet", customerPreview)}>
-                  Wallet
+                  <T>Wallet</T>
                 </Link>
                 <Link
                   href={withCustomerPreview("/transactions", customerPreview)}
                 >
-                  Purchases
+                  <T>Purchases</T>
                 </Link>
               </nav>
 
               <nav className="marketplace-footer-column" aria-label="Account">
-                <h3>Account</h3>
+                <h3><T>Account</T></h3>
                 <Link href={withCustomerPreview("/profile", customerPreview)}>
-                  Profile
+                  <T>Profile</T>
                 </Link>
                 <Link href={withCustomerPreview("/messages", customerPreview)}>
-                  Messages
+                  <T>Messages</T>
                 </Link>
                 <Link
                   href={withCustomerPreview("/notifications", customerPreview)}
                 >
-                  Notifications
+                  <T>Notifications</T>
                 </Link>
                 {user ? (
                   <form action={logoutAction}>
-                    <button type="submit">Sign out</button>
+                    <button type="submit"><T>Sign out</T></button>
                   </form>
                 ) : (
                   <Link href={withCustomerPreview("/login", customerPreview)}>
-                    Sign in
+                    <T>Sign in</T>
                   </Link>
                 )}
               </nav>
@@ -1318,7 +1321,7 @@ export function MarketplaceShell({
               </p>
               <div>
                 <span>UAE</span>
-                <span>English</span>
+                <span><LanguageName/></span>
                 <span>Support ready</span>
               </div>
             </div>

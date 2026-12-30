@@ -171,6 +171,58 @@ export type ReviewItem = Item & {
 function signal(image: ReviewItem['images'][number]) {
   return (image.mediaAsset?.metadata as { signal?: Signal } | null)?.signal;
 }
+export type ComparisonItem = Pick<
+  ReviewItem,
+  | 'id'
+  | 'title'
+  | 'description'
+  | 'price'
+  | 'categoryId'
+  | 'sellerId'
+  | 'images'
+>;
+export function duplicateEvidence(item: ComparisonItem, other: ComparisonItem) {
+  if (item.id === other.id) return null;
+  const sameCategory = item.categoryId === other.categoryId;
+  let matched: { photo: string; original: string; kind: string } | undefined;
+  for (const a of item.images) {
+    for (const b of other.images) {
+      const x = signal(a),
+        y = signal(b);
+      const exact =
+        (!!a.url && a.url === b.url) || !!(x?.exact && x.exact === y?.exact);
+      if (exact || (x && y && similarImage(x, y))) {
+        matched = {
+          photo: a.url,
+          original: b.url,
+          kind: exact ? 'Exact photo' : 'Visually similar photo',
+        };
+        break;
+      }
+    }
+    if (matched) break;
+  }
+  if (!sameCategory && !matched) return null;
+  const title = overlap(item.title, other.title);
+  const description = overlap(item.description, other.description);
+  const text =
+    sameCategory &&
+    ((normalize(item.description).length >= 40 && description >= 0.84) ||
+      (title >= 0.85 &&
+        description >= 0.65 &&
+        Number(item.price) === Number(other.price)) ||
+      (title === 1 &&
+        normalize(item.title).length >= 24 &&
+        description >= 0.5));
+  if (!text && !matched) return null;
+  return {
+    text,
+    titlePercent: Math.round(title * 100),
+    descriptionPercent: Math.round(description * 100),
+    ...matched,
+  };
+}
+
 export function assess(
   item: ReviewItem,
   others: Pick<
@@ -255,31 +307,24 @@ export function assess(
   if (burst >= 5) add('burst', 'At least five submissions in an hour');
   if (prior >= 2) add('repeat', 'Multiple recent confirmed policy violations');
   for (const other of others) {
-    if (other.id === item.id) continue;
-    if (
-      other.categoryId === item.categoryId &&
-      ((normalize(item.description).length >= 40 &&
-        overlap(item.description, other.description) >= 0.84) ||
-        (overlap(item.title, other.title) >= 0.85 &&
-          overlap(item.description, other.description) >= 0.65 &&
-          Number(item.price) === Number(other.price)))
-    )
-      add('duplicate', 'Similar listing · ' + other.title, other.id);
-    for (const a of item.images)
-      for (const b of other.images) {
-        const x = signal(a),
-          y = signal(b);
-        if (a.url === b.url || (x && y && similarImage(x, y)))
-          add(
-            'photo',
-            item.sellerId === other.sellerId
-              ? 'Reused photo · same seller'
-              : 'Reused photo · different seller',
-            other.id,
-            a.url,
-            b.url,
-          );
-      }
+    const evidence = duplicateEvidence(item, other);
+    if (!evidence) continue;
+    if (evidence.text)
+      add(
+        'duplicate',
+        'Similar title or description · ' + other.title,
+        other.id,
+      );
+    if (evidence.photo)
+      add(
+        'photo',
+        item.sellerId === other.sellerId
+          ? 'Reused photo · same seller'
+          : 'Reused photo · different seller',
+        other.id,
+        evidence.photo,
+        evidence.original,
+      );
   }
   const score = Math.min(
     100,

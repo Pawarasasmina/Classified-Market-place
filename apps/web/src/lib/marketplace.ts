@@ -1399,6 +1399,7 @@ export type MarketplaceAdvertisementBanner = {
 };
 
 export type MarketplaceListing = {
+  spin?: boolean;
   appealed?: boolean;
   feeDecision?: ApiListingFeeDecision;
   id: string;
@@ -2063,7 +2064,7 @@ function removeReservedListingAttributes(
   }
 
   return Object.fromEntries(
-    Object.entries(attributes).filter(([key]) => key !== "__photos"),
+    Object.entries(attributes).filter(([key]) => key !== "__photos" && key !== "__spin"),
   );
 }
 
@@ -2298,6 +2299,7 @@ export function mapListing(listing: ApiListing): MarketplaceListing {
     rejectedAt: listing.rejectedAt ?? null,
     reviewedAt: listing.reviewedAt ?? null,
     appealed: listing.appealed,
+    spin: listing.attributes?.__spin === true && imageUrls.length >= 8 && imageUrls.length <= 10,
     reviewedById: listing.reviewedById ?? null,
     publishedAt: listing.publishedAt ?? null,
     expiresAt: listing.expiresAt ?? null,
@@ -2410,7 +2412,7 @@ export function mapListingReport(
     id: report.id,
     listingId: report.listingId,
     reporterId: report.reporterId,
-    reason: report.reason,
+    reason: report.reason.replace(/( · Photo \d+) · [a-f0-9-]{36}$/i, "$1"),
     details: report.details,
     adminNotes: report.adminNotes ?? null,
     status: report.status,

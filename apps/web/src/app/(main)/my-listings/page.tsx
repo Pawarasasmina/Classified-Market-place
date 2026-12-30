@@ -1,3 +1,7 @@
+import {T} from "@/components/marketplace/language";
+import {Quality} from "@/components/marketplace/quality";
+import {attributeError} from "@/lib/listing-attributes";
+import {fetchCategories} from "@/lib/marketplace-api";
 import { Appeal } from "@/components/marketplace/insight-forms";
 import { BoostPicker } from "@/components/marketplace/boost-picker";
 import Link from "next/link";
@@ -1264,7 +1268,7 @@ function SellerBoostOptions({
                 ) : null}
                 <div className="mt-4 grid gap-2 text-sm">
                   <div className="flex items-center justify-between gap-3">
-                    <span className="font-bold text-[var(--muted)]">Price</span>
+                    <span className="font-bold text-[var(--muted)]"><T>Price</T></span>
                     <span className="font-black">
                       {formatPackagePrice(
                         boostPackage.price,
@@ -1542,7 +1546,7 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
           <div className="seller-dashboard-hero__copy">
             <p className="section-eyebrow">My ads</p>
             <div className="seller-dashboard-hero__title-row">
-              <h1 className="seller-dashboard-hero__title">My listings</h1>
+              <h1 className="seller-dashboard-hero__title"><T>My listings</T></h1>
               <span className="seller-dashboard-hero__count">
                 {sellerProfileEnvelope.sellerProfile ? `Seller ${formatEnumLabel(sellerProfileEnvelope.sellerProfile.status)}` : "Seller setup required"}
               </span>
@@ -1595,7 +1599,7 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
     defaultListingQuota,
     ratingSummary,
     listingFeeTransactions,
-    receivedReviews,
+    receivedReviews,qualityCategories,
   ] = await Promise.all([
     fetchMyListings(accessToken),
     paidActionsEnabled ? fetchBoostPackages() : Promise.resolve([]),
@@ -1608,6 +1612,7 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
       type: "LISTING_FEE",
     }),
     fetchReceivedSellerRatings(accessToken).catch(() => null),
+    fetchCategories().catch(()=>[]),
   ]);
   const quotaCategories = [...new Map(listings.map((listing) => [listing.categorySlug, listing.subcategory])).entries()];
   const selectedQuotaCategory = quotaCategories.some(([slug]) => slug === searchParams.category) ? searchParams.category : undefined;
@@ -1675,7 +1680,7 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
         <div className="seller-dashboard-hero__copy">
           <p className="section-eyebrow">My ads</p>
           <div className="seller-dashboard-hero__title-row">
-            <h1 className="seller-dashboard-hero__title">My listings</h1>
+            <h1 className="seller-dashboard-hero__title"><T>My listings</T></h1>
             <span className="seller-dashboard-hero__count">
               {listings.length} total
             </span>
@@ -1696,7 +1701,7 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
               href="/wallet"
               className="action-secondary px-4 py-2.5 text-sm font-semibold"
             >
-              Wallet
+              <T>Wallet</T>
             </Link>
             <Link
               href="/profile"
@@ -1804,11 +1809,12 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
       <SellerRequestedDocuments profile={sellerProfileEnvelope.sellerProfile} returnTo="/my-listings" />
 
       <section id="seller-listings" className="grid gap-3">
+        <Link href="/my-listings/analytics" className="action-primary w-fit px-4 py-2 font-bold"><T>Listing performance</T></Link>
         <div className="panel seller-listings-overview">
           <div>
-            <p className="section-eyebrow">Your ads</p>
+            <p className="section-eyebrow"><T>Your ads</T></p>
             <h2 className="seller-listings-overview__title">
-              Listings inventory
+              <T>Listings inventory</T>
             </h2>
           </div>
           <div className="seller-listings-overview__chips">
@@ -1867,6 +1873,7 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
                   <p className="mt-1 text-sm text-[var(--muted)]">
                     {listing.priceLabel} / {listing.location}
                   </p>
+                  <Quality title={listing.title} description={listing.description} price={listing.priceValue} location={listing.location} photos={listing.imageUrls.length} details={!attributeError(qualityCategories.find(c=>c.slug===listing.categorySlug)?.schema??[], listing.attributes)}/>
                   <p className="mt-2 text-sm font-medium text-[var(--muted)]">
                     Listing payment: {paymentInfo.detail}
                   </p>
@@ -2058,7 +2065,7 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
                           />
                           <input type="hidden" name="status" value="PAUSED" />
                           <button className="w-full rounded-md border border-[var(--line)] bg-white px-3 py-2 text-sm font-medium">
-                            Pause
+                            <T>Pause</T>
                           </button>
                         </form>
                       ) : null}
@@ -2070,7 +2077,7 @@ export default async function MyListingsPage(props: MyListingsPageProps) {
                         />
                         <input type="hidden" name="status" value="REMOVED" />
                         <button className="w-full rounded-md border border-red-300 bg-white px-3 py-2 text-sm font-medium text-red-700">
-                          Remove
+                          <T>Remove</T>
                         </button>
                       </form>
                     </div>

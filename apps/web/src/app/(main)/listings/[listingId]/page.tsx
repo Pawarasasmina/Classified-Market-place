@@ -1,5 +1,10 @@
+import {T} from "@/components/marketplace/language";
+import {Suspense} from "react";
+import {PriceHistory} from "@/components/marketplace/price-history";
 import Link from "next/link";
 import { ListingImage } from "@/components/marketplace/listing-image";
+import { ProductSpin } from "@/components/marketplace/product-spin";
+import {CompareButton} from "@/components/marketplace/comparison";
 import { notFound } from "next/navigation";
 import {
   createListingReportAction,
@@ -244,10 +249,10 @@ export default async function ListingDetailPage(props: ListingDetailPageProps) {
           className="listing-detail-back-link"
         >
           <DetailIcon name="arrow" className="h-4 w-4" />
-          <span>Back To Search</span>
+          <span><T>Back To Search</T></span>
         </Link>
         <nav className="listing-detail-breadcrumb" aria-label="Listing breadcrumb">
-          <Link href={previewHref("/search", customerPreview)}>Marketplace</Link>
+          <Link href={previewHref("/search", customerPreview)}><T>Marketplace</T></Link>
           <DetailIcon name="chevron" className="h-3.5 w-3.5" />
           <Link
             href={previewHref(
@@ -262,6 +267,7 @@ export default async function ListingDetailPage(props: ListingDetailPageProps) {
         </nav>
       </div>
 
+      {listing.spin && <ProductSpin images={gallery} title={listing.title}/>}
       <section className="listing-detail-gallery-hero" aria-label="Listing photos">
         <div className="listing-detail-gallery-primary">
           <ListingImage
@@ -341,12 +347,13 @@ export default async function ListingDetailPage(props: ListingDetailPageProps) {
                         className="listing-detail-favorite-button"
                       >
                         <DetailIcon name="heart" className="h-5 w-5" />
-                        <span>Favorite</span>
+                        <span><T>Favorite</T></span>
                       </Link>
                     ) : null}
                   </div>
                 </div>
                 <h1 className="listing-detail-title">{listing.title}</h1>
+                <CompareButton id={listing.id}/>
                 <p className="listing-detail-location">
                   <DetailIcon name="location" className="h-4 w-4" />
                   <span>{listing.location}</span>
@@ -387,10 +394,11 @@ export default async function ListingDetailPage(props: ListingDetailPageProps) {
               ) : null}
             </div>
 
+            <Suspense fallback={null}><PriceHistory id={listing.id}/></Suspense>
             <section className="listing-detail-section">
               <div className="listing-detail-section-head">
-                <p className="listing-detail-section-label">Overview</p>
-                <span>Listing snapshot</span>
+                <p className="listing-detail-section-label"><T>Overview</T></p>
+                <span><T>Listing snapshot</T></span>
               </div>
               <div className="listing-detail-overview">
                 {overviewItems.map(([label, value]) => (
@@ -404,7 +412,7 @@ export default async function ListingDetailPage(props: ListingDetailPageProps) {
 
             <section className="listing-detail-section">
               <div className="listing-detail-section-head">
-                <p className="listing-detail-section-label">Activity</p>
+                <p className="listing-detail-section-label"><T>Activity</T></p>
                 <span>Live marketplace interest</span>
               </div>
               <div className="listing-detail-stats" aria-label="Listing activity">
@@ -423,7 +431,7 @@ export default async function ListingDetailPage(props: ListingDetailPageProps) {
             {Object.keys(listing.attributes).length ? (
               <section className="listing-detail-section">
                 <div className="listing-detail-section-head">
-                  <p className="listing-detail-section-label">Details</p>
+                  <p className="listing-detail-section-label"><T>Details</T></p>
                   <span>{Object.keys(listing.attributes).length} fields</span>
                 </div>
                 <div className="listing-detail-attributes">
@@ -454,7 +462,7 @@ export default async function ListingDetailPage(props: ListingDetailPageProps) {
               </div>
               <div className="min-w-0">
                 <p>
-                  Seller
+                  <T>Seller</T>
                 </p>
                 <h2>
                   {sellerName}
@@ -511,7 +519,7 @@ export default async function ListingDetailPage(props: ListingDetailPageProps) {
                 )}
                 className="action-primary px-4 py-3 text-center text-sm font-bold"
               >
-                Chat with seller
+                <T>Chat with seller</T>
               </Link>
               {session && !isOwner ? (
                 <form action={toggleSavedListingAction}>
@@ -527,7 +535,7 @@ export default async function ListingDetailPage(props: ListingDetailPageProps) {
                     value={ratingReturnTo}
                   />
                   <button className="w-full action-secondary px-4 py-3 text-center text-sm font-bold">
-                    {isSaved ? "Remove from saved" : "Save listing"}
+                    <T>{isSaved ? "Remove from saved" : "Save listing"}</T>
                   </button>
                 </form>
               ) : !session ? (
@@ -592,11 +600,11 @@ export default async function ListingDetailPage(props: ListingDetailPageProps) {
             </div>
           </div>
 
-          <div className="listing-detail-side-panel">
+          <div id="listing-report" className="listing-detail-side-panel scroll-mt-24">
             <p className="listing-detail-panel-kicker">
               Listing safety
             </p>
-            <h2 className="mt-2 text-lg font-black">Report this listing</h2>
+            <h2 className="mt-2 text-lg font-black"><T>Report this listing</T></h2>
             {reportMessage ? (
               <p
                 className={`mt-3 rounded-md border px-3 py-2 text-sm ${
@@ -632,30 +640,46 @@ export default async function ListingDetailPage(props: ListingDetailPageProps) {
               >
                 <input type="hidden" name="listingId" value={listing.id} />
                 <label className="grid gap-2 text-sm font-bold">
-                  Reason
+                  <T>Reason</T>
                   <select name="reason" className="surface-input">
-                    <option value="Misleading listing">
-                      Misleading listing
-                    </option>
-                    <option value="Suspicious seller">Suspicious seller</option>
-                    <option value="Prohibited item">Prohibited item</option>
-                    <option value="Duplicate listing">Duplicate listing</option>
-                    <option value="Other safety concern">
-                      Other safety concern
-                    </option>
+                    <option value="Misleading listing"><T>Misleading listing</T></option>
+                    <option value="Suspicious seller"><T>Suspicious seller</T></option>
+                    <option value="Prohibited item"><T>Prohibited item</T></option>
+                    <option value="Duplicate listing"><T>Duplicate listing</T></option>
+                    <option value="Stolen or reused photos"><T>Stolen or reused photos</T></option>
+                    <option value="Inappropriate image"><T>Inappropriate image</T></option>
+                    <option value="Misleading title or description"><T>Misleading title or description</T></option>
+                    <option value="Incorrect price"><T>Incorrect price</T></option>
+                    <option value="Scam or advance payment request"><T>Scam or advance payment request</T></option>
+                    <option value="Already sold or unavailable"><T>Already sold or unavailable</T></option>
+                    <option value="Other safety concern"><T>Other safety concern</T></option>
                   </select>
                 </label>
+                {listing.imageUrls.length > 0 && (
+                  <fieldset className="min-w-0">
+                    <legend className="mb-2 text-sm font-bold"><T>Which photo? (optional)</T></legend>
+                    <div className="flex gap-2 overflow-x-auto p-1">
+                      <label className="cursor-pointer"><input className="peer sr-only" type="radio" name="photoUrl" value="" defaultChecked/><span className="grid size-16 place-items-center rounded-lg border text-center text-xs peer-checked:ring-2 peer-checked:ring-[var(--brand)] peer-focus-visible:outline"><T>Whole ad</T></span></label>
+                      {listing.imageUrls.map((src,i)=><label key={i} className="relative shrink-0 cursor-pointer">
+                        <input className="peer sr-only" type="radio" name="photoUrl" value={src} aria-label={"Report photo "+(i+1)}/>
+                        <ListingImage src={src} alt="" className="size-16 rounded-lg object-cover peer-checked:ring-2 peer-checked:ring-[var(--brand)] peer-focus-visible:outline"/>
+                        <span className="absolute bottom-1 left-1 rounded bg-black/75 px-1 text-xs text-white">{i+1}</span>
+                      </label>)}
+                    </div>
+                  </fieldset>
+                )}
                 <label className="grid gap-2 text-sm font-bold">
-                  Details
+                  <T>Details</T>
                   <textarea
                     name="details"
+                    maxLength={1000}
                     rows={4}
                     className="surface-input"
                     placeholder="Add context for the moderation team"
                   />
                 </label>
                 <button className="action-secondary px-4 py-3 text-sm font-black">
-                  Submit report
+                  <T>Submit report</T>
                 </button>
               </form>
             )}
@@ -671,7 +695,7 @@ export default async function ListingDetailPage(props: ListingDetailPageProps) {
       {related.length ? (
         <section className="listing-detail-related">
           <div className="listing-detail-section-head">
-            <p className="listing-detail-section-label">Related listings</p>
+            <p className="listing-detail-section-label"><T>Related listings</T></p>
             <span>More from this category</span>
           </div>
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">

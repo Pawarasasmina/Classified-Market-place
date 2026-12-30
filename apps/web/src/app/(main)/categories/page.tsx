@@ -1,3 +1,4 @@
+import {T} from "@/components/marketplace/language";
 import Link from "next/link";
 import { CategoryIcon } from "@/components/marketplace/category-icon";
 import {
@@ -171,7 +172,7 @@ export default async function CategoriesPage(props: CategoriesPageProps) {
                   href={previewHref(`/search?category=${category.slug}`, customerPreview)}
                   className="rounded-md bg-[var(--brand)] px-4 py-2 text-sm font-black text-white"
                 >
-                  View all
+                  <T>View all</T>
                 </Link>
               </div>
               {category.nestedChildren.length ? (

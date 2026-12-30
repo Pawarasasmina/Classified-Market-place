@@ -5,9 +5,11 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { createHash } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   assess,
+  duplicateEvidence,
   defaults,
   estimate,
   normalize,
@@ -31,17 +33,39 @@ const summary = {
 const candidate = {
   ...summary,
   description: true,
-  images: { select: { url: true, mediaAsset: { select: { metadata: true } } } },
-} as const;
+  images: {
+    orderBy: [{ isPrimary: 'desc' }, { sortOrder: 'asc' }],
+    select: { id: true, url: true, mediaAsset: { select: { metadata: true } } },
+  },
+} satisfies Prisma.ListingSelect;
 const review = {
   ...candidate,
+  status: true,
+  reports: {
+    where: { status: { in: ['OPEN', 'REVIEWED'] } },
+    orderBy: { createdAt: 'desc' },
+    take: 5,
+    select: { id: true, reason: true, details: true },
+  },
   updatedAt: true,
   submittedAt: true,
   createdAt: true,
   reviewEvents: { orderBy: { createdAt: 'desc' }, take: 4 },
   _count: { select: { reports: true } },
-} as const;
+} satisfies Prisma.ListingSelect;
 type Ad = Prisma.ListingGetPayload<{ select: typeof review }>;
+type Match = NonNullable<ReturnType<typeof duplicateEvidence>> & {
+  id: string;
+  title: string;
+  description: string;
+  status: string;
+  price: string;
+  currency: string;
+  createdAt: Date;
+  sameSeller: boolean;
+  points: number;
+  cover?: string;
+};
 export const appealKey = (ad: { id: string; submittedAt: Date | null }) =>
   ad.id + '/' + (ad.submittedAt?.toISOString() ?? 'original');
 
@@ -217,6 +241,7 @@ export class ListingReviewService {
       ad,
       market,
       result,
+      matches: [] as Match[],
       appeal:
         ad.reviewEvents.find((e) => e.appealKey === appealKey(ad))?.note ??
         null,
@@ -247,6 +272,9 @@ export class ListingReviewService {
           description: true,
           categoryId: true,
           price: true,
+          createdAt: true,
+          currency: true,
+          status: true,
           images: {
             ...candidate.images,
             where: imageCheck ? {} : { id: { in: [] } },
@@ -254,25 +282,45 @@ export class ListingReviewService {
         },
       });
       for (const row of rows) {
-        const matches = assess(row.ad, others, rules, null, 0, 0).flags;
-        for (const f of matches)
-          if (!row.result.flags.some((g) => g.key === f.key))
-            row.result.flags.push(f);
+        for (const other of others) {
+          const ev = duplicateEvidence(row.ad, other);
+          if (!ev) continue;
+          const points =
+            (ev.text ? rules.weights.duplicate : 0) +
+            (ev.photo ? rules.weights.photo : 0);
+          if (!points) continue;
+          const { id, title, description, status, price, currency, createdAt } =
+            other;
+          row.matches.push({
+            ...ev,
+            id,
+            title,
+            description,
+            status,
+            price: String(price),
+            currency,
+            createdAt,
+            sameSeller: row.ad.sellerId === other.sellerId,
+            points,
+            cover: other.images[0]?.url,
+          });
+          row.matches.sort(
+            (a, b) =>
+              b.points - a.points ||
+              b.descriptionPercent - a.descriptionPercent ||
+              b.titlePercent - a.titlePercent,
+          );
+          if (row.matches.length > 5) row.matches.pop();
+          const flags = assess(row.ad, [other], rules, null, 0, 0).flags;
+          for (const f of flags)
+            if (!row.result.flags.some((g) => g.key === f.key))
+              row.result.flags.push(f);
+        }
       }
-      if (
-        others.length < 250 ||
-        rows.every(
-          (r) =>
-            (!imageCheck ||
-              !r.ad.images.length ||
-              r.result.flags.some((f) => f.key === 'photo')) &&
-            (!textCheck || r.result.flags.some((f) => f.key === 'duplicate')),
-        )
-      )
-        break;
+      if (others.length < 250) break;
       cursor = others[others.length - 1].id;
     }
-    return rows.map(({ ad, market, result, appeal }) => {
+    return rows.map(({ ad, market, result, appeal, matches }) => {
       const score = Math.min(
         100,
         result.flags.reduce((sum, f) => sum + f.points, 0),
@@ -283,8 +331,35 @@ export class ListingReviewService {
           : score >= rules.threshold
             ? 'Flagged'
             : 'Standard';
+      const evidenceId = createHash('sha256')
+        .update(
+          JSON.stringify([
+            ad.updatedAt,
+            result.flags,
+            matches,
+            ad.reports.map((r) => r.id),
+          ]),
+        )
+        .digest('hex');
+      const dismissed = ad.reviewEvents.some(
+        (event) =>
+          event.action === 'FALSE_ALERT' &&
+          (event.evidence as { evidenceId?: string } | null)?.evidenceId ===
+            evidenceId,
+      );
       return {
         id: ad.id,
+        evidenceId,
+        dismissed,
+        status: ad.status,
+        spin: (ad.attributes as { __spin?: boolean } | null)?.__spin === true,
+        createdAt: ad.createdAt,
+        matches,
+        openReports: ad.reports.map((r) => ({
+          ...r,
+          reason: r.reason.replace(/( · Photo \d+) · [a-f0-9-]{36}$/i, '$1'),
+          photo: ad.images.find((i) => r.reason.endsWith(' · ' + i.id))?.url,
+        })),
         title: ad.title,
         description: ad.description,
         price: ad.price,
@@ -310,17 +385,80 @@ export class ListingReviewService {
     if (!ad) throw new NotFoundException();
     return (await this.batch([ad], await this.rules()))[0];
   }
-  async queue(page: number) {
+  async dismiss(actorId: string, id: string, evidenceId: string, note: string) {
+    const item = await this.inspect(id);
+    if (!note.trim() || !item.flags.length)
+      throw new BadRequestException('Explain why this alert is incorrect.');
+    if (item.status !== 'ACTIVE' || item.evidenceId !== evidenceId)
+      throw new ConflictException('The evidence changed. Refresh the listing.');
+    return this.db.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<
+        { updatedAt: Date }[]
+      >`SELECT "updatedAt" FROM "Listing" WHERE id=${id} AND status='ACTIVE' FOR UPDATE`;
+      if (locked[0]?.updatedAt.toISOString() !== item.version)
+        throw new ConflictException('Listing changed during review.');
+      const previous = await tx.listingReviewEvent.findFirst({
+        where: {
+          listingId: id,
+          action: 'FALSE_ALERT',
+          evidence: { path: ['evidenceId'], equals: evidenceId },
+        },
+      });
+      if (!previous)
+        await tx.listingReviewEvent.create({
+          data: {
+            actorId,
+            listingId: id,
+            action: 'FALSE_ALERT',
+            note: note.trim(),
+            evidence: {
+              evidenceId,
+              version: item.version,
+              score: item.score,
+              flags: item.flags,
+            },
+          },
+        });
+      return { dismissed: true };
+    });
+  }
+  async queue(
+    page: number,
+    scope = 'pending',
+    listingId?: string,
+    search?: string,
+  ) {
+    const where: Prisma.ListingWhereInput = {
+      ...(listingId
+        ? { id: listingId, status: { not: 'DELETED' } }
+        : scope === 'reported'
+          ? {
+              status: { not: 'DELETED' },
+              reports: { some: { status: { in: ['OPEN', 'REVIEWED'] } } },
+            }
+          : { status: scope === 'active' ? 'ACTIVE' : 'PENDING' }),
+      ...(search?.trim()
+        ? {
+            OR: [
+              { title: { contains: search.trim(), mode: 'insensitive' } },
+              { id: search.trim() },
+            ],
+          }
+        : {}),
+    };
     const [rules, ads, total, history, cleared, confirmed] = await Promise.all([
       this.rules(),
       this.db.listing.findMany({
-        where: { status: 'PENDING' },
-        orderBy: [{ submittedAt: 'asc' }, { id: 'asc' }],
+        where,
+        orderBy: [
+          { submittedAt: scope === 'active' ? 'desc' : 'asc' },
+          { id: 'asc' },
+        ],
         skip: (page - 1) * 12,
         take: 12,
         select: review,
       }),
-      this.db.listing.count({ where: { status: 'PENDING' } }),
+      this.db.listing.count({ where }),
       this.db.listingReviewEvent.findMany({
         orderBy: { createdAt: 'desc' },
         take: 20,
@@ -412,21 +550,25 @@ export class ListingReviewService {
         .map((r) => ({ id: r.id, score: score(r) }))
         .sort((a, b) => b.score - a.score)
         .map((r) => r.id);
+    const candidates = new Map(pool.map((row) => [row.id, row]));
     const trending = rank((r) => r._count.views + 4 * r._count.savedBy).filter(
       (id) =>
-        pool.some((r) => r.id === id && (r._count.views || r._count.savedBy)),
+        Boolean(
+          candidates.get(id)?._count.views ||
+          candidates.get(id)?._count.savedBy,
+        ),
     );
     const related = anchor ? rank((r) => similarity(anchor, r)) : [];
     const lower = anchor
-      ? related.filter((key) =>
-          pool.some(
-            (r) =>
-              r.id === key &&
-              r.currency === anchor.currency &&
-              Number(r.price) < Number(anchor.price) &&
-              Number(r.price) > 0,
-          ),
-        )
+      ? related.filter((key) => {
+          const row = candidates.get(key);
+          return (
+            row &&
+            row.currency === anchor.currency &&
+            Number(row.price) > 0 &&
+            Number(row.price) < Number(anchor.price)
+          );
+        })
       : [];
     const seller = anchor
       ? await this.db.listing.findMany({
@@ -442,10 +584,9 @@ export class ListingReviewService {
       : [];
     const area = recent[0]?.location ?? saved[0]?.listing.location;
     const nearby = area
-      ? trending.filter((key) =>
-          pool.some(
-            (r) => r.id === key && normalize(r.location) === normalize(area),
-          ),
+      ? trending.filter(
+          (key) =>
+            normalize(candidates.get(key)?.location ?? '') === normalize(area),
         )
       : [];
     const interests = [...saved.map((s) => s.listing), ...recent];

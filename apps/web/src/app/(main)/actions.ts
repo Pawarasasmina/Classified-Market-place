@@ -574,6 +574,7 @@ const adminDeleteAllListingsSchema = z.object({
 });
 
 const listingReportSchema = z.object({
+  photoUrl: z.string().max(2048).optional(),
   listingId: z.string().trim().min(1),
   reason: z
     .string()
@@ -2311,6 +2312,7 @@ export async function updateListingPriorityOverrideAction(formData: FormData) {
 
 export async function createListingReportAction(formData: FormData) {
   const parsed = listingReportSchema.safeParse({
+    photoUrl: cleanOptional(String(formData.get("photoUrl") ?? "")),
     listingId: formData.get("listingId"),
     reason: formData.get("reason"),
     details: cleanOptional(String(formData.get("details") ?? "")),
@@ -2331,6 +2333,7 @@ export async function createListingReportAction(formData: FormData) {
 
   try {
     await createListingReport(accessToken, parsed.data.listingId, {
+      photoUrl: parsed.data.photoUrl,
       reason: parsed.data.reason,
       details: parsed.data.details,
     });
@@ -2343,7 +2346,7 @@ export async function createListingReportAction(formData: FormData) {
   }
 
   revalidatePath("/reports");
-  redirect(`${fallbackListingPath}?report=submitted`);
+  redirect(`${fallbackListingPath}?report=submitted#listing-report`);
 }
 
 export async function toggleSavedListingAction(formData: FormData) {

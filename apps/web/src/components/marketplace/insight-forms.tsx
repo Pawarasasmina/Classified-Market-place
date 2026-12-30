@@ -53,6 +53,8 @@ export function Appeal({ id, version }: { id: string; version: string }) {
   );
 }
 export function Decision({
+  evidenceId,
+  active = false,
   id,
   version,
   flagged,
@@ -60,6 +62,8 @@ export function Decision({
   id: string;
   version: string;
   flagged: boolean;
+  active?: boolean;
+  evidenceId?: string;
 }) {
   const [state, action, busy] = useActionState(decisionAction, null);
   return (
@@ -71,34 +75,72 @@ export function Decision({
       <input type="hidden" name="version" value={version} />
       <label className="font-semibold">
         Decision reason
+        <input type="hidden" name="evidenceId" value={evidenceId ?? ""} />
         <textarea
           name="reason"
           rows={2}
           required
           maxLength={500}
           className={input + " mt-2 font-normal"}
-          placeholder="The seller sees this reason if you reject the ad."
+          placeholder={
+            active
+              ? "Explain your decision for the review history."
+              : "The seller sees this reason if you reject the ad."
+          }
         />
       </label>
       {flagged && (
         <label className="flex items-start gap-2">
           <input type="checkbox" name="label" className="mt-1" />
-          Count approval as a false alert or rejection as a confirmed violation.
+          {active
+            ? "Record this pause as a confirmed violation."
+            : "Count approval as a false alert or rejection as a confirmed violation."}
         </label>
       )}
       <Message state={state} />
       <div className="flex flex-wrap gap-3">
-        <button name="status" value="ACTIVE" disabled={busy} className={button}>
-          Approve
-        </button>
-        <button
-          name="status"
-          value="REJECTED"
-          disabled={busy}
-          className="action-secondary px-4 py-2 font-semibold text-red-700"
-        >
-          Reject
-        </button>
+        {active ? (
+          <>
+            {flagged && evidenceId && (
+              <button
+                type="submit"
+                name="status"
+                value="DISMISS"
+                disabled={busy}
+                className="action-secondary px-4 py-2"
+              >
+                Mark false alert
+              </button>
+            )}
+            <button
+              name="status"
+              value="PAUSED"
+              disabled={busy}
+              className={button}
+            >
+              Pause live listing
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              name="status"
+              value="ACTIVE"
+              disabled={busy}
+              className={button}
+            >
+              Approve
+            </button>
+            <button
+              name="status"
+              value="REJECTED"
+              disabled={busy}
+              className="action-secondary px-4 py-2 font-semibold text-red-700"
+            >
+              Reject
+            </button>
+          </>
+        )}
       </div>
     </form>
   );

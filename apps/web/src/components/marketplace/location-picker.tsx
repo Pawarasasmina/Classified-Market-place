@@ -1,4 +1,5 @@
 "use client";
+import {T} from "./language";
 
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
@@ -414,7 +415,7 @@ export function LocationPicker({
           }
         >
           <MapPinIcon />
-          {location.trim() ? "Change location" : "Select location"}
+          <T>{location.trim() ? "Change location" : "Select location"}</T>
         </button>
         <p className="text-sm text-[var(--foreground)]">{selectedAddressLabel}</p>
         <p className="text-xs text-[var(--muted)]">

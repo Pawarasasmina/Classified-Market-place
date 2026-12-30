@@ -1,5 +1,10 @@
 "use client";
+import {T} from "@/components/marketplace/language";
+
+import {Quality} from "./quality";
 import { PriceGuide } from "./insight-forms";
+import { ListingCamera } from "./listing-camera";
+import { SpinFields, SpinSetup } from "./product-spin";
 
 import { attributeError } from "@/lib/listing-attributes";
 
@@ -28,6 +33,7 @@ import {
 
 
 type DraftState = {
+  spin?: boolean;
   clientDraftKey: string;
   draftListingId?: string;
   savedFingerprint?: string;
@@ -211,6 +217,7 @@ function buildDraftFingerprint(draft: DraftState) {
       id: image.id,
       assetId: image.assetId,
     })),
+    spin: draft.spin,
   });
 }
 
@@ -230,6 +237,7 @@ function HiddenListingInputs({ draft, fields }: { draft: DraftState; fields: Att
   return (
     <>
       <input type="hidden" name="clientDraftKey" value={draft.clientDraftKey} />
+      {draft.spin && <SpinFields enabled count={draft.images.length}/>}
       <input type="hidden" name="draftListingId" value={draft.draftListingId ?? ""} />
       <input type="hidden" name="categorySlug" value={draft.categorySlug} />
       <input type="hidden" name="title" value={draft.title} />
@@ -432,8 +440,8 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
           className="surface-input sell-wizard-form-control w-full text-sm"
         >
           <option value="">Select {field.label}</option>
-          <option value="true">Yes</option>
-          <option value="false">No</option>
+          <option value="true"><T>Yes</T></option>
+          <option value="false"><T>No</T></option>
         </select>
       );
     }
@@ -647,8 +655,8 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
           {step.key === "category" ? (
             <div className="sell-wizard-taxonomy-stage">
               <div className="sell-wizard-taxonomy-head">
-                <p className="section-eyebrow">Choose category</p>
-                <h3>Select a category</h3>
+                <p className="section-eyebrow"><T>Choose category</T></p>
+                <h3><T>Select a category</T></h3>
                 <p>Pick the closest branch, then continue filling the form from the right panel.</p>
               </div>
 
@@ -659,7 +667,7 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
                     onClick={() => setCategoryBrowsePath([])}
                     className="sell-wizard-taxonomy-root"
                   >
-                    All categories
+                    <T>All categories</T>
                   </button>
                   <span aria-hidden="true">/</span>
                   {browsingPathNodes.length ? (
@@ -768,7 +776,7 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
 
               <div className="grid gap-4 md:grid-cols-2">
                 <label className="grid gap-2">
-                  <span className="text-sm font-bold">Listing title</span>
+                  <span className="text-sm font-bold"><T>Listing title</T></span>
                   <input
                     value={draft.title}
                     onChange={(event) => updateDraft({ title: event.target.value })}
@@ -780,7 +788,7 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
                 </label>
 
                 <label className="grid gap-2">
-                  <span className="text-sm font-bold">Description</span>
+                  <span className="text-sm font-bold"><T>Description</T></span>
                   <textarea
                     value={draft.description}
                     onChange={(event) => updateDraft({ description: event.target.value })}
@@ -812,7 +820,7 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
             <div className="grid gap-5">
               <div className="flex flex-wrap items-end justify-between gap-3">
                 <div>
-                  <h3 className="text-lg font-black">Photos</h3>
+                  <h3 className="text-lg font-black"><T>Photos</T></h3>
                   <p className="mt-1 text-sm text-[var(--muted)]">
                     {photoUploadsEnabled
                       ? "Drag photos to reorder them. The first photo is the cover."
@@ -855,7 +863,7 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
                 <span className="text-sm text-[var(--muted)]">
                   JPG, PNG, or WEBP. Up to 10 photos, 5 MiB each.
                 </span>
-                <span className="sell-wizard-photo-dropzone-button">Browse files</span>
+                <span className="sell-wizard-photo-dropzone-button"><T>Browse files</T></span>
                 <input
                   type="file"
                   accept="image/png,image/jpeg,image/webp"
@@ -866,6 +874,8 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
                 />
               </label>}
 
+              <ListingCamera count={draft.images.length} busy={isPreparingImages} add={addImageFiles} />
+              <SpinSetup images={draft.images} enabled={draft.spin} onChange={spin=>updateDraft({spin})}/>
               {draft.images.length ? (
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                   {draft.images.map((image, index) => (
@@ -910,7 +920,7 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
                           onClick={() => removeImage(image.id)}
                           className="rounded-md border border-red-200 px-2 py-2 text-xs font-bold text-red-700"
                         >
-                          Remove
+                          <T>Remove</T>
                         </button>
                         <button
                           type="button"
@@ -934,7 +944,7 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
                 </div>
               ) : photoUploadsEnabled && (
                 <div className="sell-wizard-preview-empty">
-                  <strong>No photos added yet</strong>
+                  <strong><T>No photos added yet</T></strong>
                   <p>Add your first images here. The first photo will become the cover.</p>
                 </div>
               )}
@@ -948,8 +958,8 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
             <div className="grid gap-4">
               <div className="sell-wizard-highlight-card sell-wizard-price-banner">
                 <div>
-                  <p className="section-eyebrow">Pricing</p>
-                  <h3 className="mt-2 text-xl font-black">Set a clear asking price</h3>
+                  <p className="section-eyebrow"><T>Pricing</T></p>
+                  <h3 className="mt-2 text-xl font-black"><T>Set a clear asking price</T></h3>
                 </div>
                 <p className="text-sm text-[var(--muted)]">
                   Buyers respond faster when the amount and pickup area are obvious at a glance.
@@ -958,7 +968,7 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
 
               <div className="grid gap-4 md:grid-cols-2">
                 <label className="grid gap-2">
-                  <span className="text-sm font-bold">Price</span>
+                  <span className="text-sm font-bold"><T>Price</T></span>
                   <input
                     value={draft.price}
                     onChange={(event) => updateDraft({ price: event.target.value })}
@@ -975,8 +985,8 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
                 <div className="md:col-span-2 md:row-start-2">
                   <PriceGuide price={draft.price} quote={{slug:draft.categorySlug,title:draft.title,location:draft.location,attributes:draft.attributes}}/>
                 </div>
-                <label className="grid gap-2">
-                  <span className="text-sm font-bold">Location</span>
+                <div className="grid gap-2">
+                  <span className="text-sm font-bold"><T>Location</T></span>
                   <LocationPicker
                     location={draft.location}
                     latitude={draft.latitude}
@@ -994,7 +1004,7 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
                   {publishState.fieldErrors?.location ? (
                     <p className="text-sm text-red-700">{publishState.fieldErrors.location}</p>
                   ) : null}
-                </label>
+                </div>
               </div>
             </div>
           ) : null}
@@ -1002,7 +1012,7 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
           {step.key === "review" ? (
             <div className="grid gap-5">
               <div className="sell-wizard-review-hero">
-                <p className="section-eyebrow">Review listing</p>
+                <p className="section-eyebrow"><T>Review listing</T></p>
                 <h3 className="mt-2 text-2xl font-black">
                   {draft.title || "Untitled listing"}
                 </h3>
@@ -1060,7 +1070,7 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
               disabled={stepIndex === 0}
               className="sell-wizard-footer-button sell-wizard-footer-button-secondary disabled:cursor-not-allowed disabled:opacity-40"
             >
-              Previous
+              <T>Previous</T>
             </button>
 
             <div className="sell-wizard-footer-button-group">
@@ -1070,7 +1080,7 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
                   onClick={() => goToStep(Math.min(steps.length - 1, stepIndex + 1))}
                   className="sell-wizard-footer-button sell-wizard-footer-button-primary"
                 >
-                  Next step
+                  <T>Next step</T>
                 </button>
               ) : null}
             </div>
@@ -1079,7 +1089,7 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
 
         <aside className="sell-wizard-sidebar grid h-fit gap-4 xl:sticky xl:top-24">
           <div className="panel sell-wizard-sidebar-card sell-wizard-sidebar-workspace">
-            <p className="section-eyebrow">Step workspace</p>
+            <p className="section-eyebrow"><T>Step workspace</T></p>
             <div className="sell-wizard-sidebar-progress">
               <div className="sell-wizard-progress-bar" aria-hidden="true">
                 <span style={{ width: `${progressPercent}%` }} />
@@ -1087,7 +1097,7 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
               <strong>{progressPercent}% ready to publish</strong>
             </div>
             <div className="sell-wizard-sidebar-step-meta">
-              <strong>{step.label}</strong>
+              <strong><T>{step.label}</T></strong>
               <span>{stepDescriptions[step.key]}</span>
             </div>
             <div className="sell-wizard-sidebar-steps">
@@ -1111,11 +1121,11 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
             </div>
             <div className="sell-wizard-sidebar-meta-grid">
               <div className="sell-wizard-sidebar-meta">
-                <span>Category</span>
+                <span><T>Category</T></span>
                 <strong>{getCategoryPath(category, categories)}</strong>
               </div>
               <div className="sell-wizard-sidebar-meta">
-                <span>Draft sync</span>
+                <span><T>Draft sync</T></span>
                 <strong>
                   {draftState.savedAt
                     ? `Saved at ${new Date(draftState.savedAt).toLocaleTimeString()}`
@@ -1125,11 +1135,12 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
                 </strong>
               </div>
             </div>
+            <Quality title={draft.title} description={draft.description} price={draft.price} location={draft.location} photos={draft.images.length} details={categoryCanList&&!attributeError(category?.schema??[],draft.attributes)}/>
             {step.key !== "photos" ? status : null}
             <button type="submit" form="listing-draft-form"
               disabled={draftPending || publishPending || isPreparingImages || (!draft.draftListingId && !hasDraftContent(draft))}
               className="rounded-md border border-[var(--line)] px-3 py-2 text-sm font-bold disabled:opacity-50">
-              {draftPending ? "Saving..." : "Save draft"}
+              {draftPending ? "Saving..." : <T>Save draft</T>}
             </button>
             {draft.draftListingId && draft.savedFingerprint === draftFingerprint ? (
               <button type="button" disabled={draftPending || publishPending || isPreparingImages}
@@ -1157,7 +1168,7 @@ export function SellWizard({ categories, owner }: { categories: MarketplaceCateg
                   disabled={publishPending || draftPending || isPreparingImages}
                   className="action-primary w-full px-5 py-3 text-sm font-bold disabled:cursor-not-allowed disabled:opacity-60"
                 >
-                  {publishPending ? "Publishing..." : "Publish listing"}
+                  {publishPending ? "Publishing..." : <T>Publish listing</T>}
                 </button>
               </div>
             ) : null}

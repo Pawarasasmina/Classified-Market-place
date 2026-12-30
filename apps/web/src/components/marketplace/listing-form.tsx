@@ -1,4 +1,8 @@
 "use client";
+import {T} from "@/components/marketplace/language";
+
+import { ListingCamera } from "./listing-camera";
+import { SpinFields, SpinSetup } from "./product-spin";
 
 import { attributeError, parseAttributes } from "@/lib/listing-attributes";
 
@@ -56,8 +60,10 @@ export function ListingForm({ categories, listing, owner }: ListingFormProps) {
   );
   const { draft, setDraft, ready, blocked, addImages, status } = usePhotoDraft<{
     images: DraftPhoto[]; clientDraftKey: string;
+    spin?: boolean;
   }>(owner, "edit:" + listing?.id + ":" + JSON.stringify(listing?.imageUrls), () => ({
     clientDraftKey: listing?.id ?? crypto.randomUUID(),
+    spin: listing?.spin,
     images: (listing?.imageUrls ?? []).map((src, index) => ({
       id: src + "-" + index, name: "Listing photo " + (index + 1), src,
     })),
@@ -185,6 +191,7 @@ export function ListingForm({ categories, listing, owner }: ListingFormProps) {
           readOnly
         />
       ))}
+      {(draft.spin || listing?.spin) && <SpinFields enabled={draft.spin} count={images.length}/>}
       <input type="hidden" name="location" value={location} />
       <input type="hidden" name="latitude" value={latitude ?? ""} />
       <input type="hidden" name="longitude" value={longitude ?? ""} />
@@ -204,7 +211,7 @@ export function ListingForm({ categories, listing, owner }: ListingFormProps) {
 
       <div className="grid gap-4 sm:grid-cols-2">
         <label className="space-y-2">
-          <span className="text-sm font-bold">Category</span>
+          <span className="text-sm font-bold"><T>Category</T></span>
           <select
             name="categorySlug"
             value={categorySlug}
@@ -225,7 +232,7 @@ export function ListingForm({ categories, listing, owner }: ListingFormProps) {
           ) : null}
         </label>
         <label className="space-y-2">
-          <span className="text-sm font-bold">Price</span>
+          <span className="text-sm font-bold"><T>Price</T></span>
           <input
             name="price"
             type="number"
@@ -256,7 +263,7 @@ export function ListingForm({ categories, listing, owner }: ListingFormProps) {
       </label>
 
       <label className="space-y-2">
-        <span className="text-sm font-bold">Description</span>
+        <span className="text-sm font-bold"><T>Description</T></span>
         <textarea
           name="description"
           defaultValue={listing?.description ?? ""}
@@ -271,7 +278,7 @@ export function ListingForm({ categories, listing, owner }: ListingFormProps) {
       </label>
 
       <label className="space-y-2">
-        <span className="text-sm font-bold">Location</span>
+        <span className="text-sm font-bold"><T>Location</T></span>
         <LocationPicker
           location={location}
           latitude={latitude}
@@ -350,7 +357,7 @@ export function ListingForm({ categories, listing, owner }: ListingFormProps) {
       <div className="rounded-md border border-[var(--line)] bg-[var(--surface-strong)] p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <p className="text-sm font-bold">Photos</p>
+            <p className="text-sm font-bold"><T>Photos</T></p>
             <p className="mt-1 text-sm text-[var(--muted)]">
               {photoUploadsEnabled
                 ? "Add up to 10 images, 5 MiB each. Drop files to upload, then drag photos to reorder."
@@ -386,7 +393,7 @@ export function ListingForm({ categories, listing, owner }: ListingFormProps) {
             JPG, PNG, or WEBP. The first photo is the cover image.
           </span>
           <span className="mx-auto rounded-md border border-[var(--line)] px-4 py-2 text-sm font-black">
-            Browse files
+            <T>Browse files</T>
           </span>
           <input
             type="file"
@@ -398,6 +405,8 @@ export function ListingForm({ categories, listing, owner }: ListingFormProps) {
           />
         </label>}
 
+        <ListingCamera count={images.length} busy={blocked} add={addImages} />
+        <SpinSetup images={images} enabled={draft.spin} onChange={spin=>setDraft(current=>({...current,spin}))}/>
         {status}
         {images.length ? (
           <div className="mt-4 grid gap-3 sm:grid-cols-3 md:grid-cols-5">
@@ -443,7 +452,7 @@ export function ListingForm({ categories, listing, owner }: ListingFormProps) {
                     }
                     className="rounded-md border border-red-200 px-2 py-1 text-xs font-bold text-red-700"
                   >
-                    Remove
+                    <T>Remove</T>
                   </button>
                   <button
                     type="button"

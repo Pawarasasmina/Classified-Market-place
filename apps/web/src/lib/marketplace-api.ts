@@ -1512,6 +1512,7 @@ export async function createListingReport(
   listingId: string,
   payload: {
     reason: string;
+    photoUrl?: string;
     details?: string;
   },
 ) {

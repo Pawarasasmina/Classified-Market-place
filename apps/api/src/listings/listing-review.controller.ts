@@ -13,6 +13,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { rolesForPermission } from '../common/admin-permissions';
 import { Roles } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
+import { MarketMetricsService, period } from './market-metrics.service';
 import { ListingReviewService } from './listing-review.service';
 import { ListingsService } from './listings.service';
 import { RecordListingViewDto } from './dto/record-listing-view.dto';
@@ -20,6 +21,10 @@ import { RecordListingViewDto } from './dto/record-listing-view.dto';
 class AppealDto {
   @IsString() @MaxLength(1000) note!: string;
   @IsString() @MaxLength(40) version!: string;
+}
+class DismissDto {
+  @IsString() @MaxLength(500) note!: string;
+  @IsString() @MaxLength(64) evidenceId!: string;
 }
 class QuoteDto {
   @IsString() @MaxLength(180) slug!: string;
@@ -36,13 +41,45 @@ export class ListingReviewController {
   constructor(
     private readonly reviews: ListingReviewService,
     private readonly listings: ListingsService,
+    private readonly metrics: MarketMetricsService,
   ) {}
+  @Get('prices/:id')
+  prices(@Param('id') id: string) {
+    return this.metrics.prices(id);
+  }
+  @Get('seller-stats')
+  @UseGuards(JwtAuthGuard)
+  sellerStats(
+    @CurrentUser() user: { id: string },
+    @Query('days') days?: string,
+    @Query('listing') listing?: string,
+  ) {
+    return this.metrics.seller(
+      user.id,
+      period(days),
+      typeof listing === 'string' ? listing : undefined,
+    );
+  }
+  @Get('moderation-stats')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...rolesForPermission('LISTINGS_MODERATE'))
+  stats(@Query('days') days?: string) {
+    return this.metrics.moderation(period(days));
+  }
   @Get('queue')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(...rolesForPermission('LISTINGS_MODERATE'))
-  queue(@Query('page') page?: string) {
+  queue(
+    @Query('page') page?: string,
+    @Query('scope') scope?: string,
+    @Query('listingId') listingId?: string,
+    @Query('q') q?: string,
+  ) {
     return this.reviews.queue(
       Math.min(100000, Math.max(1, parseInt(page ?? '1', 10) || 1)),
+      typeof scope === 'string' ? scope : undefined,
+      typeof listingId === 'string' ? listingId : undefined,
+      typeof q === 'string' ? q : undefined,
     );
   }
   @Post('rules')
@@ -59,6 +96,16 @@ export class ListingReviewController {
     @Body() dto: AppealDto,
   ) {
     return this.listings.appeal(user.id, id, dto.note, dto.version);
+  }
+  @Post(':id/dismiss')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...rolesForPermission('LISTINGS_MODERATE'))
+  dismiss(
+    @CurrentUser() user: { id: string },
+    @Param('id') id: string,
+    @Body() dto: DismissDto,
+  ) {
+    return this.reviews.dismiss(user.id, id, dto.evidenceId, dto.note);
   }
   @Post('estimate')
   @UseGuards(JwtAuthGuard)

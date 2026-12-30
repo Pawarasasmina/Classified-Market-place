@@ -166,11 +166,29 @@ export class ReportsService {
       );
     }
 
+    let reason = dto.reason.trim();
+    if (reason.length < 3)
+      throw new BadRequestException('Choose a report reason.');
+    if (dto.photoUrl) {
+      const images = await this.prisma.listingImage.findMany({
+        where: { listingId },
+        orderBy: [{ isPrimary: 'desc' }, { sortOrder: 'asc' }],
+        select: { url: true, id: true },
+      });
+      const position = images.findIndex((image) => image.url === dto.photoUrl);
+      if (position < 0)
+        throw new BadRequestException(
+          'The selected photo changed. Refresh the listing.',
+        );
+      reason += ' · Photo ' + (position + 1) + ' · ' + images[position].id;
+      if (reason.length > 120)
+        throw new BadRequestException('Choose a shorter report reason.');
+    }
     return this.prisma.listingReport.create({
       data: {
         listingId,
         reporterId,
-        reason: dto.reason.trim(),
+        reason,
         details: normalizeOptionalText(dto.details),
       },
       include: listingReportInclude,
@@ -3939,6 +3957,14 @@ export class ReportsService {
   }
 
   async updateListingReport(id: string, dto: UpdateListingReportDto) {
+    if (
+      dto.listingStatus &&
+      !['REJECTED', 'REMOVED', 'DELETED', 'SOLD'].includes(dto.listingStatus)
+    ) {
+      throw new BadRequestException(
+        'Use listing moderation to approve or activate an ad.',
+      );
+    }
     if (
       dto.status === undefined &&
       dto.details === undefined &&

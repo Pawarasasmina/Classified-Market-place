@@ -1,5 +1,7 @@
+import {T} from "@/components/marketplace/language";
 import { SearchKeyword } from "@/components/marketplace/search-keyword";
 import Link from "next/link";
+import {CompareButton} from "@/components/marketplace/comparison";
 import { ListingImage } from "@/components/marketplace/listing-image";
 import { redirect } from "next/navigation";
 import { AdvertisementBannerRotator } from "@/components/marketplace/advertisement-banner-rotator";
@@ -158,6 +160,7 @@ function HomeListingTile({
       </Link>
       <div className="home-listing-copy">
         <p className="home-listing-price">{listing.priceLabel}</p>
+        <CompareButton id={listing.id}/>
         <Link
           href={previewHref(`/listings/${listing.id}`, customerPreview)}
           className="home-listing-title"
@@ -187,8 +190,8 @@ function ListingRailSection({
   return (
     <section className="home-popular-section">
       <div className="home-popular-head">
-        <h2>{rail.title}</h2>
-        {rail.categorySlug && <Link href={browseHref}>View all</Link>}
+        <h2><T>{rail.title}</T></h2>
+        {rail.categorySlug && <Link href={browseHref}><T>View all</T></Link>}
       </div>
       <div className="home-listing-rail">
         {rail.items.map((listing) => (
@@ -243,7 +246,7 @@ export default async function HomePage(props: HomePageProps) {
       <section className="home-classified-hero">
         <div className="home-hero-overlay">
           <p className="home-hero-kicker">
-            The best place to buy, sell, rent, and find services locally
+            <T>The best place to buy, sell, rent, and find services locally</T>
           </p>
           <form action="/search" className="home-hero-search">
             {customerPreview ? (
@@ -254,15 +257,15 @@ export default async function HomePage(props: HomePageProps) {
               <option value="">All categories</option>
               {mainCategories.map((category) => (
                 <option key={category.slug} value={category.slug}>
-                  {category.name}
+                  <T>{category.name}</T>
                 </option>
               ))}
             </select>
-            <button type="submit">Search</button>
+            <button type="submit"><T>Search</T></button>
           </form>
           <div className="home-hero-stats">
             {heroStats.map((stat) => (
-              <span key={stat}>{stat}</span>
+              <span key={stat}><T>{stat}</T></span>
             ))}
           </div>
         </div>
@@ -275,7 +278,7 @@ export default async function HomePage(props: HomePageProps) {
 
       <section className="home-category-directory">
         <div className="home-section-heading">
-          <h2>Popular Categories</h2>
+          <h2><T>Popular Categories</T></h2>
           <p>{activeCategoryCount} active categories across the marketplace</p>
         </div>
         <div className="home-category-columns">
@@ -283,14 +286,14 @@ export default async function HomePage(props: HomePageProps) {
             <div key={column.title} className="home-category-column">
               <Link href={column.href} className="home-category-column-title">
                 <CategoryIcon slug={column.slug} className="h-4 w-4" />
-                <span>{column.title}</span>
+                <span><T>{column.title}</T></span>
               </Link>
               <div className="home-category-link-list">
                 {column.links.map((link) => (
                   <Link key={link.href} href={link.href} className="home-category-link-item">
-                    <span>{link.label}</span>
+                    <span><T>{link.label}</T></span>
                     {link.featured ? (
-                      <span className="home-category-link-badge">New</span>
+                      <span className="home-category-link-badge"><T>New</T></span>
                     ) : null}
                   </Link>
                 ))}
@@ -326,7 +329,7 @@ export default async function HomePage(props: HomePageProps) {
 
       <section id="home-favorites" className="home-favorites-section">
         <div className="home-favorites-tabs" aria-label="Homepage listing tabs">
-          <a href="#home-listings">All listings</a>
+          <a href="#home-listings"><T>All listings</T></a>
           <a href="#home-favorites" aria-current="page">
             Favorites
           </a>

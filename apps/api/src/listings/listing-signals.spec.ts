@@ -1,6 +1,7 @@
 import sharp from 'sharp';
 import {
   assess,
+  duplicateEvidence,
   defaults,
   estimate,
   photoSignal,
@@ -8,6 +9,7 @@ import {
   similarity,
 } from './listing-signals';
 import { validatedRules } from './listing-review.service';
+import { validateSpin } from './listings.service';
 
 const ad = {
   id: 'one',
@@ -29,6 +31,38 @@ const pool = Array.from({ length: 10 }, (_, i) => ({
   price: 900 + i * 20,
 }));
 describe('Local listing signals', () => {
+  it('requires eight distinct frames only for an enabled spin', () => {
+    const frames = Array.from({ length: 8 }, (_, n) => ({ url: 'frame-' + n }));
+    expect(() => validateSpin({ __spin: true }, frames)).not.toThrow();
+    expect(() => validateSpin({ __spin: true }, frames.slice(1))).toThrow();
+    expect(() =>
+      validateSpin({ __spin: true }, [...frames, frames[0]]),
+    ).toThrow();
+    expect(() => validateSpin({}, [])).not.toThrow();
+  });
+  it('compares text and photos independently without counting the listing itself', () => {
+    const evidence = duplicateEvidence(ad, pool[0]);
+    expect(evidence).toMatchObject({
+      titlePercent: 100,
+      descriptionPercent: 100,
+      kind: 'Exact photo',
+      text: true,
+    });
+    expect(duplicateEvidence(ad, ad)).toBeNull();
+    expect(
+      duplicateEvidence(ad, { ...pool[0], categoryId: 'other', images: [] }),
+    ).toBeNull();
+    expect(
+      duplicateEvidence(ad, {
+        ...pool[0],
+        description: 'Completely different',
+        images: [],
+      }),
+    ).toBeNull();
+    expect(duplicateEvidence(ad, { ...pool[0], images: [] })).toMatchObject({
+      text: true,
+    });
+  });
   it('matches resized, recompressed and identical images without matching unrelated uniform images', async () => {
     const buffer = await sharp(
       Buffer.from(

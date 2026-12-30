@@ -34,7 +34,34 @@ export type Queue = {
   cleared: number;
   confirmed: number;
   rows: {
+    spin?: boolean;
+    evidenceId: string;
+    dismissed: boolean;
     id: string;
+    status: string;
+    createdAt: string;
+    openReports: {
+      id: string;
+      reason: string;
+      details?: string;
+      photo?: string;
+    }[];
+    matches: {
+      id: string;
+      title: string;
+      description: string;
+      currency: string;
+      price: string;
+      status: string;
+      sameSeller: boolean;
+      createdAt: string;
+      titlePercent: number;
+      descriptionPercent: number;
+      photo?: string;
+      original?: string;
+      cover?: string;
+      kind?: string;
+    }[];
     title: string;
     description: string;
     location: string;

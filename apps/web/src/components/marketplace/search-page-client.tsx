@@ -1,4 +1,7 @@
 "use client";
+import {T} from "@/components/marketplace/language";
+
+import {CompareButton} from "./comparison";
 
 import { SaveSearchButton } from "@/components/marketplace/saved-searches";
 import type { SearchCriteria } from "@/lib/saved-searches";
@@ -212,6 +215,7 @@ function SearchResultCard({
             >
               {listing.title}
             </Link>
+            <CompareButton id={listing.id}/>
             <p className="line-clamp-2 text-sm leading-6 text-[var(--muted)]">
               {listing.description}
             </p>
@@ -242,7 +246,7 @@ function SearchResultCard({
               href={href}
               className="inline-flex h-11 items-center justify-center rounded-full bg-[var(--brand)] px-5 text-sm font-black text-white shadow-[0_12px_30px_rgba(109,70,255,0.24)]"
             >
-              View details
+              <T>View details</T>
             </Link>
           </div>
         </div>
@@ -346,6 +350,7 @@ function SearchResultCardModern({
           >
             {listing.title}
           </Link>
+          <CompareButton id={listing.id}/>
 
           {features.length > 0 && (
             <div className="flex flex-wrap gap-2">
@@ -366,13 +371,13 @@ function SearchResultCardModern({
           </p>
 
           <div className="grid gap-1 pt-2">
-            <p className="text-sm text-[var(--muted)]">Listed by</p>
+            <p className="text-sm text-[var(--muted)]"><T>Listed by</T></p>
             <div className="flex items-center justify-between gap-3">
               <p className="text-[1.1rem] font-black text-[var(--foreground)]">
                 {listing.sellerDisplayName ?? "Marketplace seller"}
               </p>
               <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[var(--surface-strong)] text-[0.62rem] font-black leading-tight text-[var(--muted)]">
-                Seller
+                <T>Seller</T>
               </div>
             </div>
           </div>
@@ -433,8 +438,8 @@ function AttributeInput({
         className={inputClassName}
       >
         <option value="">Any {field.label}</option>
-        <option value="true">Yes</option>
-        <option value="false">No</option>
+        <option value="true"><T>Yes</T></option>
+        <option value="false"><T>No</T></option>
       </select>
     );
   }
@@ -794,7 +799,7 @@ export function SearchPageClient({
       <form className="flex items-center gap-2" onSubmit={(event)=>{event.preventDefault();handleApply()}}>
         <SearchKeyword value={draft.q} onChange={q=>setDraft(current=>({...current,q}))}
           onSelect={q=>navigate({...draft,q})} onArea={(box, label) => chooseArea(box, label, true)} placeholder="Search listings, areas or sellers" className={inputClassName} />
-        <button type="submit" className="action-primary px-5 py-3 text-sm font-bold">Search</button>
+        <button type="submit" className="action-primary px-5 py-3 text-sm font-bold"><T>Search</T></button>
       </form>
       <section className="grid gap-2 overflow-hidden rounded-[1.65rem] border border-[var(--line)] bg-[var(--surface)] p-4 shadow-[0_24px_56px_rgba(15,23,42,0.08)]">
         <div className="flex flex-wrap gap-1.5 overflow-x-auto">
@@ -818,7 +823,7 @@ export function SearchPageClient({
           <div className="grid lg:grid-cols-[1fr_1.6fr_1fr_0.95fr_1.2fr]">
             <div className="grid gap-1 border-b border-[var(--line)] px-5 py-3 lg:border-b-0 lg:border-r">
               <span className="text-[0.74rem] font-black text-[var(--foreground)]">
-                Location
+                <T>Location</T>
               </span>
               <LocationRadiusFilter
                 value={{
@@ -855,7 +860,7 @@ export function SearchPageClient({
 
             <label className="grid gap-1 border-b border-[var(--line)] px-5 py-3 md:border-r lg:border-b-0">
               <span className="text-[0.74rem] font-black text-[var(--foreground)]">
-                Price Range
+                <T>Price Range</T>
               </span>
               <input
                 value={
@@ -889,16 +894,16 @@ export function SearchPageClient({
                 className="h-auto border-0 bg-transparent px-0 py-0 text-[1.02rem] text-[var(--foreground)] outline-none"
               >
                 <option value="distance" disabled={draft.latitude == null || draft.longitude == null}>Nearest first{draft.latitude == null ? " · choose a pin or area" : ""}</option>
-                <option value="newest">Newest</option>
-                <option value="recommended">Recommended</option>
-                <option value="price_asc">Low to high</option>
-                <option value="price_desc">High to low</option>
+                <option value="newest"><T>Newest</T></option>
+                <option value="recommended"><T>Recommended</T></option>
+                <option value="price_asc"><T>Low to high</T></option>
+                <option value="price_desc"><T>High to low</T></option>
               </select>
             </div>
 
             <div className="grid gap-1 px-5 py-3">
               <span className="text-[0.74rem] font-black text-[var(--foreground)]">
-                Filters
+                <T>Filters</T>
               </span>
               <button
                 type="button"
@@ -922,7 +927,7 @@ export function SearchPageClient({
       <section className="grid gap-2.5">
         <div className="flex flex-wrap items-center gap-1.5 text-[0.92rem] text-[var(--muted)]">
           <Link href={previewHref("/", customerPreview)} className="font-semibold text-[var(--brand-strong)]">
-            Home
+            <T>Home</T>
           </Link>
           {breadcrumb.map((item) => (
             <span key={item.slug} className="flex items-center gap-1.5">
@@ -949,8 +954,8 @@ export function SearchPageClient({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button className="action-secondary px-4 py-2 text-sm font-bold" type="button" aria-pressed={mapOpen} onClick={()=>setMapOpen(!mapOpen)}>{mapOpen ? "List view" : "Map view"}</button>
-            {criteria.bounds && <button type="button" className="text-sm font-semibold text-[var(--brand)]" onClick={()=>handleLocationApply({location:"",latitude:null,longitude:null,radiusKilometers:null})}>Clear area</button>}
+            <button className="action-secondary px-4 py-2 text-sm font-bold" type="button" aria-pressed={mapOpen} onClick={()=>setMapOpen(!mapOpen)}><T>{mapOpen ? "List view" : "Map view"}</T></button>
+            {criteria.bounds && <button type="button" className="text-sm font-semibold text-[var(--brand)]" onClick={()=>handleLocationApply({location:"",latitude:null,longitude:null,radiusKilometers:null})}><T>Clear area</T></button>}
           </div>
           {!filterError && <SaveSearchButton key={JSON.stringify(criteria)} criteria={criteria} />}
           {subcategoryNodes.length ? (
@@ -1055,7 +1060,7 @@ export function SearchPageClient({
           <aside className="flex h-full w-full max-w-[30rem] flex-col border-l border-[var(--line)] bg-[var(--surface)] shadow-[0_30px_70px_rgba(15,23,42,0.18)]">
             <div className="flex items-start justify-between gap-4 border-b border-[var(--line)] px-5 py-5">
               <div>
-                <p className="section-eyebrow">More filters</p>
+                <p className="section-eyebrow"><T>More filters</T></p>
                 <h2 className="mt-2 text-2xl font-black text-[var(--foreground)]">
                   {dynamicCategory?.name ?? "Search filters"}
                 </h2>
@@ -1068,13 +1073,13 @@ export function SearchPageClient({
                 onClick={() => setDrawerOpen(false)}
                 className="rounded-full border border-[var(--line)] px-3 py-2 text-sm font-bold text-[var(--muted)]"
               >
-                Close
+                <T>Close</T>
               </button>
             </div>
 
             <div className="grid flex-1 content-start gap-5 overflow-y-auto px-5 py-5">
               <label className="grid gap-1.5">
-                <span className="text-sm font-bold text-[var(--foreground)]">Keyword</span>
+                <span className="text-sm font-bold text-[var(--foreground)]"><T>Keyword</T></span>
                 <SearchKeyword value={draft.q} onChange={q=>setDraft(current=>({...current,q}))}
                   onSelect={q=>setDraft(current=>({...current,q}))} placeholder="Keyword, city, etc." className={inputClassName} />
               </label>

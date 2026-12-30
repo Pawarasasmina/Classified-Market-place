@@ -44,7 +44,6 @@ const reportStatuses: ApiReportStatus[] = [
 ];
 
 const listingStatuses: ApiListingStatus[] = [
-  "ACTIVE",
   "REJECTED",
   "REMOVED",
   "DELETED",
@@ -85,6 +84,7 @@ export default async function AdminListingReportsPage(
   }
 
   const canUpdateReports = hasAdminPermission(user.role, "REPORTS_WRITE");
+  const canModerate = hasAdminPermission(user.role, "LISTINGS_MODERATE");
   const status = reportStatuses.includes(searchParams.status as ApiReportStatus)
     ? searchParams.status
     : undefined;
@@ -226,6 +226,7 @@ export default async function AdminListingReportsPage(
                     <CopyIdButton id={report.reporterId} label="Copy reporter ID" />
                   </div>
                 </div>
+                {canModerate && <Link className="action-primary h-fit px-3 py-2 text-sm font-bold" href={`/admin/listings/review?listingId=${encodeURIComponent(report.listingId)}`}>Compare &amp; review risk</Link>}
                 <Link
                   href={`/listings/${report.listingId}?view=customer`}
                   target="_blank"
@@ -275,7 +276,7 @@ export default async function AdminListingReportsPage(
                   </label>
                   <label className="grid gap-2 text-sm font-bold">
                     Listing action
-                    <select name="listingStatus" className="surface-input">
+                    <select name="listingStatus" className="surface-input" disabled={!canModerate}>
                       <option value="">No listing change</option>
                       {listingStatuses.map((item) => (
                         <option key={item} value={item}>

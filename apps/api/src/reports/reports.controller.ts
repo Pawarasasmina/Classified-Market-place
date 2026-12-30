@@ -1,5 +1,6 @@
 import {
   Body,
+  ForbiddenException,
   Controller,
   Get,
   Param,
@@ -10,7 +11,10 @@ import {
 } from '@nestjs/common';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { rolesForPermission } from '../common/admin-permissions';
+import {
+  hasAdminPermission,
+  rolesForPermission,
+} from '../common/admin-permissions';
 import { Roles } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { CreateListingReportDto } from './dto/create-listing-report.dto';
@@ -151,7 +155,13 @@ export class ReportsController {
   updateListingReport(
     @Param('id') id: string,
     @Body() dto: UpdateListingReportDto,
+    @CurrentUser() user: { role: string },
   ) {
+    if (
+      dto.listingStatus &&
+      !hasAdminPermission(user.role, 'LISTINGS_MODERATE')
+    )
+      throw new ForbiddenException('Listing moderation permission required');
     return this.reportsService.updateListingReport(id, dto);
   }
 }

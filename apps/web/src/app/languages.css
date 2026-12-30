@@ -1,0 +1,68 @@
+.marketplace-header-actions {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+[dir="rtl"] .header-menu-panel-right {
+  right: auto;
+  left: 0;
+}
+[dir="rtl"] :is(.text-left, .home-listing-copy, .listing-card-body) {
+  text-align: start;
+}
+[dir="rtl"]
+  :is(
+    input[type="email"],
+    input[type="tel"],
+    input[type="number"],
+    .listing-detail-price
+  ) {
+  direction: ltr;
+  text-align: right;
+}
+[dir="rtl"] :is(.home-listing-copy, .listing-card-body) :is(h2, h3, p) {
+  unicode-bidi: plaintext;
+}
+[lang="ur"] :is(button, a, label, select) {
+  line-height: 1.85;
+}
+.metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 12px;
+}
+.metrics-grid article {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  padding: 18px;
+}
+.metrics-grid strong {
+  display: block;
+  font-size: 1.7rem;
+  letter-spacing: -0.04em;
+}
+.metrics-table {
+  width: 100%;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+.metrics-table :is(td, th) {
+  padding: 12px;
+  text-align: start;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.metrics-table th {
+  color: var(--muted);
+}
+.metrics-table a {
+  color: var(--brand-strong);
+  text-decoration: underline;
+}
+.metrics-filter select {
+  background: var(--surface);
+  max-width: 100%;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}

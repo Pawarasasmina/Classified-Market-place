@@ -1,0 +1,61 @@
+name: Marketplace browser
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  marketplace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 55917:5432
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:55917/postgres?schema=review
+      JWT_SECRET: isolated-development-17-local-session-only
+      API_PUBLIC_URL: http://127.0.0.1:3817
+      MARKETPLACE_API_URL: http://127.0.0.1:3817
+      MAIL_ENABLED: "false"
+      ELASTICSEARCH_ENABLED: "false"
+      MARKETPLACE_ELASTICSEARCH_ENABLED: "false"
+      SEARCH_SYNC_ENABLED: "false"
+      MEDIA_STORAGE_DRIVER: local
+      LISTING_IMAGE_UPLOAD_DIR: /tmp/marketplace-test-images
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          npm ci --prefix apps/api
+          npm ci --prefix apps/web
+          npm ci --prefix tests/browser
+      - name: Prepare disposable database and API
+        working-directory: apps/api
+        run: |
+          npm run db:generate
+          sed -e '/priceHistory .*ListingPricePoint/d' -e '/^model ListingPricePoint {/,/^}/d' prisma/schema.prisma > prisma/browser.prisma
+          npx prisma db push --skip-generate --schema prisma/browser.prisma
+          npx prisma db execute --schema prisma/schema.prisma --file prisma/migrations/20261229140000_listing_price_history/migration.sql
+          npm run build
+      - run: npm run build --prefix apps/web -- --webpack
+      - name: Run marketplace journey in Chrome
+        run: |
+          (cd apps/api && PORT=3817 node dist/main.js) &
+          (cd apps/web && npm start -- -p 3818 -H 127.0.0.1) &
+          curl --retry 30 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:3817/categories
+          curl --retry 30 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:3818/
+          npm test --prefix tests/browser
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: browser-trace
+          path: tests/browser/failure.zip
+          retention-days: 3

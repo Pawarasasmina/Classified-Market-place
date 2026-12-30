@@ -520,6 +520,23 @@ function normalizeCategorySchemaFields(
   });
 }
 
+export function validateSpin(
+  attributes: Record<string, unknown> | undefined,
+  images?: ReadonlyArray<{ url: string }>,
+) {
+  if (!attributes?.__spin) return;
+  if (
+    attributes.__spin !== true ||
+    !images ||
+    images.length < 8 ||
+    images.length > MAX_LISTING_IMAGES ||
+    new Set(images.map((image) => image.url)).size !== images.length
+  )
+    throw new BadRequestException(
+      'A 360° spin needs 8 to 10 distinct photos in order.',
+    );
+}
+
 // Preserve retired fields and legacy photos only on same-category edits.
 function attributesForWrite(
   category: ListingCategory,
@@ -535,6 +552,7 @@ function attributesForWrite(
   if (!submitted) return existing ? previous : undefined;
   if (keys.size) {
     for (const [key, value] of Object.entries(submitted)) {
+      if (key === '__spin' && typeof value === 'boolean') continue;
       if (
         !keys.has(key) &&
         (!Object.hasOwn(previous, key) || previous[key] !== value)
@@ -1615,6 +1633,7 @@ export class ListingsService implements OnModuleInit, OnModuleDestroy {
       user.id,
       createListingDto.images,
     );
+    validateSpin(attributes, images);
     const keyedListing = clientDraftKey
       ? await db.listing.findUnique({
           where: {
@@ -1909,6 +1928,7 @@ export class ListingsService implements OnModuleInit, OnModuleDestroy {
         const attributes = attributesForWrite(category, fields.attributes);
         await this.validateListingSubmission(category, attributes);
         const images = this.buildBulkImportImages(row.images);
+        validateSpin(attributes, images);
         const createdListing = await withSellerQuotaLock(
           this.prisma,
           seller.id,
@@ -2319,6 +2339,7 @@ export class ListingsService implements OnModuleInit, OnModuleDestroy {
       createListingDto.images,
       listing.images ?? [],
     );
+    validateSpin(attributes, images ?? listing.images);
     const paymentMode = isAdmin
       ? (createListingDto.listingPaymentMode ?? listing.listingPaymentMode)
       : await this.resolveListingPaymentMode(
@@ -3223,6 +3244,7 @@ export class ListingsService implements OnModuleInit, OnModuleDestroy {
             bulk ? undefined : updateListingDto.images,
             listing.images ?? [],
           );
+    validateSpin(mergedAttributes, images ?? listing.images);
     const updatedListing = await db.listing.update({
       where: { id, status: listing.status, updatedAt: listing.updatedAt },
       data: {
@@ -3582,9 +3604,9 @@ export class ListingsService implements OnModuleInit, OnModuleDestroy {
       );
     }
     const review =
-      pending &&
       this.reviews &&
-      (approve || dto.status === ListingStatus.REJECTED)
+      ((pending && (approve || dto.status === ListingStatus.REJECTED)) ||
+        (dto.version && dto.status === ListingStatus.PAUSED))
         ? await this.reviews.inspect(id)
         : null;
     if (review) {
@@ -3682,12 +3704,18 @@ export class ListingsService implements OnModuleInit, OnModuleDestroy {
             data: {
               listingId: id,
               actorId: user.id,
-              action: dto.label || (approve ? 'APPROVED' : 'REJECTED'),
+              action: dto.label || (approve ? 'APPROVED' : dto.status),
               note: dto.reason?.trim() || '',
               evidence: {
                 score: review.score,
                 level: review.level,
                 flags: review.flags,
+                matches: review.matches.map((m) => ({
+                  id: m.id,
+                  titlePercent: m.titlePercent,
+                  descriptionPercent: m.descriptionPercent,
+                  photo: m.kind ?? null,
+                })),
                 version: review.version,
               },
             },

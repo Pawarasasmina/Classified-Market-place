@@ -1,5 +1,8 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import "./languages.css";
+import {cookies} from "next/headers";
+import {LanguageProvider} from "@/components/marketplace/language";
 
 export const metadata: Metadata = {
   title: "Classified Marketplace",
@@ -21,14 +24,16 @@ const colorProfileScript = `
   })();
 `;
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const setting=(await cookies()).get("market_lang")?.value;
+  const locale=setting==="ar"||setting==="ur"||setting==="hi"?setting:"en";
   return (
     <html
-      lang="en"
+      lang={locale} dir={locale==="ar"||locale==="ur"?"rtl":"ltr"}
       className="h-full antialiased"
       data-color-profile="light"
       suppressHydrationWarning
@@ -40,7 +45,7 @@ export default function RootLayout({
         />
       </head>
       <body className="min-h-full flex flex-col" suppressHydrationWarning>
-        {children}
+        <LanguageProvider initial={locale}>{children}</LanguageProvider>
       </body>
     </html>
   );
